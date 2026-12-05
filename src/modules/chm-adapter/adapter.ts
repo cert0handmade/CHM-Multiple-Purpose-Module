@@ -1,4 +1,4 @@
-import { decode as cborDecode } from 'cborg';
+import { decode as cborDecode, encode as cborEncode } from 'cborg';
 import * as ed25519 from '@noble/ed25519';
 import { inflateSync } from 'fflate';
 import { bytesToHex, sha256HexSync } from '../core/hashClient';
@@ -88,7 +88,7 @@ function extractProofBytesFromInput(input: string | Uint8Array): Uint8Array {
     }
     throw new Error('Unrecognized CHM JSON bundle format.');
   }
-  const match = trimmed.match(/(?:#proof=|proof=)([A-Za-z0-9_-]+)/);
+  const match = trimmed.match(/(?:#proof=|proof=|#chm=|chm=)([A-Za-z0-9_-]+)/);
   if (match) return base64UrlDecode(match[1]);
   if (trimmed.startsWith('chm-evidence:')) {
     return base64UrlDecode(trimmed.slice('chm-evidence:'.length));
@@ -103,7 +103,7 @@ function extractProofBytesFromInput(input: string | Uint8Array): Uint8Array {
  */
 export const standaloneChmReadOnlyAdapter: ChmIntegrationAdapter = {
   contractVersion: '1.0.0',
-  supportedProtocols: ['chm-cbor-v1', 'chm-cbor-v2', 'chm-cbor-v3'],
+  supportedProtocols: ['chm-cbor-v1', 'chm-cbor-v2', 'chm-cbor-v3', 'chm-upe-v2'],
 
   async verifyProof(proofInput, options): Promise<ChmVerificationResult> {
     const warnings: string[] = [];
@@ -129,6 +129,137 @@ export const standaloneChmReadOnlyAdapter: ChmIntegrationAdapter = {
     }
 
     const proofSha256Hex = sha256HexSync(proofBytes);
+
+    // CHM-UPE v2 ("CHM\x02" binary magic header from @chm/core)
+    if (
+      proofBytes.length >= 6 &&
+      proofBytes[0] === 0x43 &&
+      proofBytes[1] === 0x48 &&
+      proofBytes[2] === 0x4d &&
+      proofBytes[3] === 0x02
+    ) {
+      try {
+        const upeMap = cborDecode(proofBytes.subarray(4), STRICT_CBOR_OPTIONS);
+        if (!(upeMap instanceof Map)) {
+          throw new Error('CHM-UPE v2 root must be a CBOR map.');
+        }
+        const sig = upeMap.get(99);
+        const issuerMap = upeMap.get(6);
+        const l1Map = upeMap.get(7);
+        const idBytes = upeMap.get(2);
+        if (
+          !(sig instanceof Uint8Array) ||
+          sig.length !== 64 ||
+          !(issuerMap instanceof Map) ||
+          !(l1Map instanceof Map)
+        ) {
+          throw new Error('CHM-UPE v2 missing required signature, issuer, or Layer 1 fields.');
+        }
+        const masterPub = issuerMap.get(1);
+        const subPub = issuerMap.get(2);
+        const verifyPub = subPub instanceof Uint8Array ? subPub : masterPub;
+        if (!(verifyPub instanceof Uint8Array) || verifyPub.length !== 32) {
+          throw new Error('CHM-UPE v2 invalid Ed25519 public key.');
+        }
+
+        const unsignedMap = new Map(upeMap);
+        unsignedMap.delete(99);
+        const payloadEncoded = cborEncode(unsignedMap);
+        const prefix = new TextEncoder().encode('CHM-UPE-v2\0');
+        const signingInput = new Uint8Array(prefix.length + payloadEncoded.length);
+        signingInput.set(prefix, 0);
+        signingInput.set(payloadEncoded, prefix.length);
+
+        const sigOk = await ed25519.verifyAsync(sig, signingInput, verifyPub);
+        const pubHex = bytesToHex(verifyPub);
+        const fpShort = computeChmFingerprintFromHex(pubHex);
+        const publicKey: ChmPublicKeyRef = {
+          publicKeyHex: pubHex,
+          fingerprintShort: fpShort,
+          fingerprintFullHex: sha256HexSync(verifyPub),
+        };
+
+        const rootBytes = l1Map.get(2);
+        const rootHex = rootBytes instanceof Uint8Array ? bytesToHex(rootBytes) : '';
+        const evidenceHashes: ChmEvidenceHashEntry[] = [];
+        if (rootHex) {
+          evidenceHashes.push({
+            sha256Hex: rootHex,
+            byteLength: 0,
+            category: 'l1-root',
+            label: String(l1Map.get(1) ?? 'sha256'),
+            mimeType: typeof upeMap.get(5) === 'string' ? (upeMap.get(5) as string) : undefined,
+          });
+        }
+        const rawParts = l1Map.get(3);
+        if (Array.isArray(rawParts)) {
+          for (const pm of rawParts) {
+            if (pm instanceof Map) {
+              const pPath = pm.get(1);
+              const pHash = pm.get(2);
+              if (typeof pPath === 'string' && pHash instanceof Uint8Array) {
+                evidenceHashes.push({
+                  sha256Hex: bytesToHex(pHash),
+                  byteLength: 0,
+                  category: 'merkle-part',
+                  label: pPath,
+                });
+              }
+            }
+          }
+        }
+
+        const artworkId = idBytes instanceof Uint8Array && idBytes.length === 16 ? formatUuid(idBytes) : undefined;
+        if (!sigOk) {
+          return {
+            status: 'invalid-signature',
+            protocolVersion: 'chm-upe-v2',
+            artworkId,
+            proofSha256Hex,
+            publicKey,
+            evidenceHashes,
+            warnings,
+            detail: 'CHM-UPE v2 Ed25519 signature verification failed.',
+          };
+        }
+
+        const localFiles = options?.localFiles ?? [];
+        if (localFiles.length === 0) {
+          return {
+            status: 'signature-valid-file-not-provided',
+            protocolVersion: 'chm-upe-v2',
+            artworkId,
+            proofSha256Hex,
+            publicKey,
+            evidenceHashes,
+            warnings,
+            detail: 'CHM-UPE v2 signature valid (no local asset provided for Layer 1 comparison).',
+          };
+        }
+        const matched = localFiles.some((f) => f.sha256Hex.toLowerCase() === rootHex.toLowerCase());
+        return {
+          status: matched ? 'verified' : 'signature-valid-file-unmatched',
+          protocolVersion: 'chm-upe-v2',
+          artworkId,
+          proofSha256Hex,
+          publicKey,
+          evidenceHashes,
+          warnings,
+          detail: matched
+            ? 'CHM-UPE v2 Ed25519 signature and Layer 1 hash verified.'
+            : 'CHM-UPE v2 signature is valid, but Layer 1 hash did not match the provided local file.',
+        };
+      } catch (err) {
+        return {
+          status: 'tampered-or-malformed',
+          protocolVersion: 'chm-upe-v2',
+          proofSha256Hex,
+          evidenceHashes: [],
+          warnings,
+          detail: err instanceof Error ? err.message : 'Malformed CHM-UPE v2 envelope.',
+        };
+      }
+    }
 
     let outer: unknown;
     try {
