@@ -257,10 +257,50 @@ function sniffFromBytes(
     return { mime: 'model/gltf+json', viewerKind: '3d', isAnimated: false, warnings };
   }
 
+  // Autodesk FBX (Binary "Kaydara FBX Binary  \0")
+  if (head.length >= 21 && readAscii(head, 0, 20) === 'Kaydara FBX Binary  ') {
+    warnings.push(
+      'FBX detected as a hash-verified source/interchange asset. Direct browser 3D rendering is not implemented for FBX; export a self-contained .glb for 3D inspection.',
+    );
+    return { mime: 'model/vnd.autodesk.fbx', viewerKind: 'source-only', isAnimated: false, warnings };
+  }
+
   // SVG (Strict sandboxed policy)
   if (looksLikeSvg(head)) {
     warnings.push('SVG rendered strictly inside sandboxed <img> (scripts and external fetches disabled).');
     return { mime: 'image/svg+xml', viewerKind: 'photo', isAnimated: false, warnings };
+  }
+
+  // Wavefront OBJ (extension + ASCII geometry heuristic; hash-verified source-only)
+  if (ext === 'obj') {
+    const sample = new TextDecoder('utf-8', { fatal: false }).decode(
+      head.subarray(0, Math.min(head.length, 4096)),
+    );
+    if (/^\s*(?:v\s+-?\d|vt\s+|vn\s+|f\s+\d|mtllib\s+|o\s+|g\s+|#)/m.test(sample)) {
+      warnings.push(
+        'Wavefront OBJ detected as a hash-verified 3D asset (file integrity & manifest registration supported; browser 3D rendering not yet enabled for OBJ).',
+      );
+      return { mime: 'model/obj', viewerKind: 'source-only', isAnimated: false, warnings };
+    }
+  }
+
+  // STL (ASCII "solid " or binary >= 84 bytes with .stl extension; hash-verified source-only)
+  if (ext === 'stl') {
+    const startsSolid = readAscii(head, 0, 6).toLowerCase() === 'solid ';
+    if (startsSolid || head.length >= 84) {
+      warnings.push(
+        'STL mesh detected as a hash-verified 3D asset (file integrity & manifest registration supported; browser 3D rendering not yet enabled for STL).',
+      );
+      return { mime: 'model/stl', viewerKind: 'source-only', isAnimated: false, warnings };
+    }
+  }
+
+  // ASCII FBX fallback by extension
+  if (ext === 'fbx') {
+    warnings.push(
+      'FBX file detected by extension as a hash-verified source asset (not browser-rendered).',
+    );
+    return { mime: 'model/vnd.autodesk.fbx', viewerKind: 'source-only', isAnimated: false, warnings };
   }
 
   // Fallback source-only creative file
@@ -274,6 +314,40 @@ function sniffFromBytes(
           : 'application/octet-stream';
 
   return { mime: fallbackMime, viewerKind: 'source-only', isAnimated: false, warnings };
+}
+
+function formatCodeFromMime(mime: string, ext: string): { fileFormat: string; isKnownFormat: boolean } {
+  const map: Record<string, string> = {
+    'image/png': 'PNG',
+    'image/apng': 'APNG',
+    'image/jpeg': 'JPEG',
+    'image/webp': 'WebP',
+    'image/gif': 'GIF',
+    'image/bmp': 'BMP',
+    'image/avif': 'AVIF',
+    'image/svg+xml': 'SVG',
+    'video/mp4': 'MP4',
+    'video/webm': 'WebM',
+    'model/gltf-binary': 'GLB',
+    'model/gltf+json': 'GLTF',
+    'application/x-blender': 'BLEND',
+    'model/vnd.autodesk.fbx': 'FBX',
+    'model/obj': 'OBJ',
+    'model/stl': 'STL',
+    'image/vnd.adobe.photoshop': 'PSD',
+    'application/x-clip-studio-paint': 'CLIP',
+    'image/x-adobe-dng': 'DNG',
+    'image/tiff': 'TIFF',
+    'application/x-krita': 'KRA',
+    'application/x-procreate': 'PROCREATE',
+  };
+  if (map[mime]) {
+    return { fileFormat: map[mime], isKnownFormat: true };
+  }
+  return {
+    fileFormat: ext ? ext.toUpperCase() : 'BINARY',
+    isKnownFormat: false,
+  };
 }
 
 export async function sniffMediaFile(
@@ -301,11 +375,15 @@ export async function sniffMediaFile(
     );
   }
 
+  const { fileFormat, isKnownFormat } = formatCodeFromMime(detected.mime, extension);
+
   return {
     detectedMime: detected.mime,
     declaredMime: normalizedDeclared,
     mimeMismatch,
     extension,
+    fileFormat,
+    isKnownFormat,
     sanitizedFilename,
     viewerKind: detected.viewerKind,
     isAnimated: detected.isAnimated,

@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { IntegrityBadgeBar } from './components/IntegrityBadgeBar';
 import { RelationshipWorkspacePanel } from './components/RelationshipWorkspacePanel';
+import { UnifiedAssetInspector } from './components/UnifiedAssetInspector';
+import type { GltfInspectionReport } from './modules/3d/gltfInspector';
 import type { ChmVerificationResult } from './modules/chm-adapter/adapter';
 import { computeStreamingSha256 } from './modules/core/hashClient';
 import { sniffMediaFile } from './modules/core/sniffer';
@@ -24,7 +26,8 @@ import {
 } from './modules/core/workspaceStorage';
 import type { AssetNode } from './modules/graph/dag';
 import { createEmptyManifest } from './modules/manifest/manifest';
-import type { ChmMpmManifestV1 } from './modules/manifest/manifest';
+import type { ChmMpmManifestV1, ManifestVerificationResult } from './modules/manifest/manifest';
+import type { ModelStats } from './modules/viewers/Model3DViewer';
 import { SourceOnlyCard } from './modules/viewers/SourceOnlyCard';
 
 // STRICT LAZY LOADING — Three.js (Model3DViewer) NEVER enters the initial bundle!
@@ -66,7 +69,11 @@ export default function App() {
   const [loadedAssets, setLoadedAssets] = useState<LoadedLocalAsset[]>([]);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
   const [manifest, setManifest] = useState<ChmMpmManifestV1>(() => createEmptyManifest());
+  const [manifestVerify, setManifestVerify] = useState<ManifestVerificationResult | null>(null);
   const [chmResult, setChmResult] = useState<ChmVerificationResult | null>(null);
+  const [gltfReports, setGltfReports] = useState<Record<string, GltfInspectionReport>>({});
+  const [modelStatsMap, setModelStatsMap] = useState<Record<string, ModelStats>>({});
+  const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
   const [isDragging, setIsDragging] = useState(false);
 
   const abortMapRef = useRef<Map<string, AbortController>>(new Map());
@@ -172,9 +179,11 @@ export default function App() {
             assetId,
             filename: sniffed.sanitizedFilename,
             mimeType: sniffed.detectedMime,
+            fileFormat: sniffed.fileFormat,
             byteLength,
             sha256: sha256Hex,
             mediaKind: sniffed.viewerKind,
+            createdAt: new Date().toISOString(),
           };
 
           setManifest((prev) => {
@@ -374,7 +383,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Active Viewer + Integrity Bar */}
+        {/* Active Viewer + Unified UCAP Asset Inspector */}
         {activeAsset && (
           <main className="flex flex-col gap-3">
             <IntegrityBadgeBar
@@ -384,38 +393,68 @@ export default function App() {
               lang={lang}
             />
 
-            <Suspense
-              fallback={
-                <div className="flex h-[320px] items-center justify-center rounded-2xl border text-xs ga-surface ga-text-muted">
-                  <Sparkles className="mr-2 h-4 w-4 animate-pulse" />
-                  {lang === 'ja' ? 'ビューアーモジュールを遅延読み込み中…' : 'Lazy-loading viewer subsystem…'}
-                </div>
+            <UnifiedAssetInspector
+              assetId={activeAsset.assetId}
+              sniffed={activeAsset.sniffed}
+              integrity={activeAsset.integrity}
+              manifest={manifest}
+              manifestVerify={manifestVerify}
+              chmResult={chmResult}
+              gltfReport={gltfReports[activeAsset.assetId] ?? null}
+              modelStats={modelStatsMap[activeAsset.assetId] ?? null}
+              previewDataUrl={previewMap[activeAsset.assetId] ?? null}
+              onChangeManifest={setManifest}
+              onSelectAsset={(id) => setSelectedAssetId(id)}
+              lang={lang}
+              previewSlot={
+                <Suspense
+                  fallback={
+                    <div className="flex h-[320px] items-center justify-center rounded-2xl border text-xs ga-surface ga-text-muted">
+                      <Sparkles className="mr-2 h-4 w-4 animate-pulse" />
+                      {lang === 'ja'
+                        ? 'ビューアーモジュールを遅延読み込み中…'
+                        : 'Lazy-loading viewer subsystem…'}
+                    </div>
+                  }
+                >
+                  {activeAsset.sniffed.viewerKind === 'photo' && (
+                    <PhotoViewer file={activeAsset.file} sniffed={activeAsset.sniffed} />
+                  )}
+                  {activeAsset.sniffed.viewerKind === 'animation' && (
+                    <AnimationViewer
+                      file={activeAsset.file}
+                      sniffed={activeAsset.sniffed}
+                      reducedMotion={reducedMotion || lowPowerMode}
+                    />
+                  )}
+                  {activeAsset.sniffed.viewerKind === 'video' && (
+                    <VideoViewer file={activeAsset.file} sniffed={activeAsset.sniffed} />
+                  )}
+                  {activeAsset.sniffed.viewerKind === '3d' && (
+                    <Model3DViewer
+                      file={activeAsset.file}
+                      sniffed={activeAsset.sniffed}
+                      lowPowerMode={lowPowerMode}
+                      onInspected={(report, runtimeStats) => {
+                        setGltfReports((prev) => ({ ...prev, [activeAsset.assetId]: report }));
+                        if (runtimeStats) {
+                          setModelStatsMap((prev) => ({
+                            ...prev,
+                            [activeAsset.assetId]: runtimeStats,
+                          }));
+                        }
+                      }}
+                      onCapturePreview={(pngDataUrl) => {
+                        setPreviewMap((prev) => ({ ...prev, [activeAsset.assetId]: pngDataUrl }));
+                      }}
+                    />
+                  )}
+                  {activeAsset.sniffed.viewerKind === 'source-only' && (
+                    <SourceOnlyCard sniffed={activeAsset.sniffed} />
+                  )}
+                </Suspense>
               }
-            >
-              {activeAsset.sniffed.viewerKind === 'photo' && (
-                <PhotoViewer file={activeAsset.file} sniffed={activeAsset.sniffed} />
-              )}
-              {activeAsset.sniffed.viewerKind === 'animation' && (
-                <AnimationViewer
-                  file={activeAsset.file}
-                  sniffed={activeAsset.sniffed}
-                  reducedMotion={reducedMotion || lowPowerMode}
-                />
-              )}
-              {activeAsset.sniffed.viewerKind === 'video' && (
-                <VideoViewer file={activeAsset.file} sniffed={activeAsset.sniffed} />
-              )}
-              {activeAsset.sniffed.viewerKind === '3d' && (
-                <Model3DViewer
-                  file={activeAsset.file}
-                  sniffed={activeAsset.sniffed}
-                  lowPowerMode={lowPowerMode}
-                />
-              )}
-              {activeAsset.sniffed.viewerKind === 'source-only' && (
-                <SourceOnlyCard sniffed={activeAsset.sniffed} />
-              )}
-            </Suspense>
+            />
           </main>
         )}
 
@@ -428,6 +467,7 @@ export default function App() {
             onSelectAsset={(id) => setSelectedAssetId(id)}
             chmResult={chmResult}
             onChmResult={setChmResult}
+            onManifestVerified={setManifestVerify}
             lang={lang}
           />
         )}

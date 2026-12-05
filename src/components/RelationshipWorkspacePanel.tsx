@@ -28,6 +28,7 @@ interface RelationshipWorkspacePanelProps {
   onSelectAsset: (assetId: string) => void;
   chmResult: ChmVerificationResult | null;
   onChmResult: (res: ChmVerificationResult | null) => void;
+  onManifestVerified?: (res: ManifestVerificationResult | null) => void;
   lang: 'ja' | 'en';
 }
 
@@ -38,6 +39,7 @@ export function RelationshipWorkspacePanel({
   onSelectAsset,
   chmResult,
   onChmResult,
+  onManifestVerified,
   lang,
 }: RelationshipWorkspacePanelProps) {
   const [fromId, setFromId] = useState('');
@@ -96,6 +98,7 @@ export function RelationshipWorkspacePanel({
     const text = await file.text();
     const result = await parseAndVerifyManifest(text);
     setManifestVerify(result);
+    onManifestVerified?.(result);
     if (result.manifest) {
       onChangeManifest(result.manifest);
     }

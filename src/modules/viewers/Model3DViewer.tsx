@@ -2,17 +2,27 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { Box, Layers, Pause, Play, RotateCcw, ShieldAlert, Sun } from 'lucide-react';
+import {
+  AlertTriangle,
+  Box,
+  Camera,
+  Layers,
+  Pause,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  Sun,
+} from 'lucide-react';
+import {
+  inspectGltfBytes,
+  inspectGltfJson,
+  REMOTE_URI_PATTERN,
+} from '../3d/gltfInspector';
+import type { GltfInspectionReport } from '../3d/gltfInspector';
 import { MPM_RESOURCE_BUDGET } from '../core/resourceBudget';
 import type { SniffedMediaInfo } from '../core/types';
 
-interface Model3DViewerProps {
-  file: Blob;
-  sniffed: SniffedMediaInfo;
-  lowPowerMode: boolean;
-}
-
-interface ModelStats {
+export interface ModelStats {
   meshes: number;
   triangles: number;
   vertices: number;
@@ -20,62 +30,44 @@ interface ModelStats {
   textures: number;
   dimensions: [number, number, number];
   animations: string[];
+  gltfVersion: string;
+  byteLength: number;
 }
 
-const REMOTE_URI_PATTERN = /^(https?:|\/\/|ftp:|file:|ws:|wss:)/i;
+interface Model3DViewerProps {
+  file: Blob;
+  sniffed: SniffedMediaInfo;
+  lowPowerMode: boolean;
+  onInspected?: (report: GltfInspectionReport, runtimeStats?: ModelStats) => void;
+  onCapturePreview?: (pngDataUrl: string) => void;
+}
 
 /**
  * Pre-flight GLB / glTF JSON structural & remote-URI validator
  * executed BEFORE uploading anything to WebGL.
+ * Retained as a backward-compatible wrapper around inspectGltfJson.
  */
 export function preflightValidateGltfJson(
   json: Record<string, unknown>,
 ): { ok: boolean; error?: string; blockedUris: string[] } {
-  const blockedUris: string[] = [];
-
-  const checkUriList = (arr: unknown) => {
-    if (!Array.isArray(arr)) return;
-    for (const item of arr) {
-      if (item && typeof item === 'object' && typeof (item as { uri?: unknown }).uri === 'string') {
-        const uri = (item as { uri: string }).uri.trim();
-        if (REMOTE_URI_PATTERN.test(uri)) {
-          blockedUris.push(uri);
-        }
-      }
-    }
+  const report = inspectGltfJson(json, { format: 'GLTF', byteLength: 0 });
+  return {
+    ok: report.ok,
+    error: report.error,
+    blockedUris: report.blockedRemoteUris,
   };
-
-  checkUriList(json.buffers);
-  checkUriList(json.images);
-
-  if (blockedUris.length > 0) {
-    return {
-      ok: false,
-      blockedUris,
-      error: `Blocked ${blockedUris.length} external remote URI(s) for privacy and security. Export a self-contained .glb file instead.`,
-    };
-  }
-
-  const nodes = Array.isArray(json.nodes) ? json.nodes.length : 0;
-  const meshes = Array.isArray(json.meshes) ? json.meshes.length : 0;
-  const images = Array.isArray(json.images) ? json.images.length : 0;
-
-  if (nodes > MPM_RESOURCE_BUDGET.model3dMaxNodes) {
-    return { ok: false, blockedUris, error: `glTF node count (${nodes}) exceeds safe limit (${MPM_RESOURCE_BUDGET.model3dMaxNodes}).` };
-  }
-  if (meshes > MPM_RESOURCE_BUDGET.model3dMaxMeshes) {
-    return { ok: false, blockedUris, error: `glTF mesh count (${meshes}) exceeds safe limit (${MPM_RESOURCE_BUDGET.model3dMaxMeshes}).` };
-  }
-  if (images > MPM_RESOURCE_BUDGET.model3dMaxTextures) {
-    return { ok: false, blockedUris, error: `glTF texture count (${images}) exceeds safe limit (${MPM_RESOURCE_BUDGET.model3dMaxTextures}).` };
-  }
-
-  return { ok: true, blockedUris };
 }
 
-export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProps) {
+export function Model3DViewer({
+  file,
+  sniffed,
+  lowPowerMode,
+  onInspected,
+  onCapturePreview,
+}: Model3DViewerProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [stats, setStats] = useState<ModelStats | null>(null);
+  const [inspection, setInspection] = useState<GltfInspectionReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [wireframe, setWireframe] = useState(false);
   const [lightPreset, setLightPreset] = useState<'studio' | 'daylight' | 'flat'>('studio');
@@ -85,6 +77,7 @@ export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProp
   const renderOnceRef = useRef<(() => void) | null>(null);
   const resetCamRef = useRef<(() => void) | null>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
+  const captureRef = useRef<(() => string | null) | null>(null);
 
   useEffect(() => {
     if (!sceneRef.current) return;
@@ -135,34 +128,24 @@ export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProp
       const arrayBuffer = await file.arrayBuffer();
       if (cancelled) return;
 
-      // Pre-flight GLB or glTF JSON validation
-      if (sniffed.detectedMime === 'model/gltf-binary') {
-        const view = new DataView(arrayBuffer);
-        if (arrayBuffer.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67) {
-          setError('Invalid GLB binary header.');
-          return;
-        }
-        const jsonLen = view.getUint32(12, true);
-        const jsonType = view.getUint32(16, true);
-        if (jsonType !== 0x4e4f534a || jsonLen > MPM_RESOURCE_BUDGET.model3dMaxJsonBytes) {
-          setError('Invalid or oversized GLB JSON chunk.');
-          return;
-        }
-        const jsonText = new TextDecoder().decode(new Uint8Array(arrayBuffer, 20, jsonLen));
-        const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-        const check = preflightValidateGltfJson(parsed);
-        if (!check.ok) {
-          setError(check.error ?? 'GLB failed security validation.');
-          return;
-        }
-      } else {
-        const text = new TextDecoder().decode(arrayBuffer);
-        const parsed = JSON.parse(text) as Record<string, unknown>;
-        const check = preflightValidateGltfJson(parsed);
-        if (!check.ok) {
-          setError(check.error ?? 'glTF failed security validation.');
-          return;
-        }
+      // Defensive pre-flight GLB / glTF structural, size, and URI validation
+      const report = inspectGltfBytes(arrayBuffer, {
+        mimeType: sniffed.detectedMime,
+        lowPowerMode,
+      });
+      setInspection(report);
+      onInspected?.(report);
+
+      if (!report.ok) {
+        setError(report.error ?? '3D model failed security or resource validation.');
+        return;
+      }
+
+      if (report.missingExternalResources.length > 0) {
+        setError(
+          `This standalone .gltf references external local files (${report.missingExternalResources.slice(0, 3).join(', ')}). External resource loading is disabled for local-only security. Export a self-contained .glb file for 3D preview; SHA-256 verification and metadata inspection remain available.`,
+        );
+        return;
       }
 
       if (!mount || cancelled) return;
@@ -215,15 +198,28 @@ export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProp
         renderer.render(scene, camera);
       };
       renderOnceRef.current = renderOnce;
+      captureRef.current = () => {
+        if (!renderer) return null;
+        renderer.render(scene, camera);
+        try {
+          return renderer.domElement.toDataURL('image/png');
+        } catch {
+          return null;
+        }
+      };
       controls.addEventListener('change', renderOnce);
 
-      // Hard-block ANY external network URI in THREE.LoadingManager
+      // Hard-block ANY external network or relative file URI in THREE.LoadingManager
       const manager = new THREE.LoadingManager();
       manager.setURLModifier((url) => {
-        if (REMOTE_URI_PATTERN.test(url.trim())) {
-          throw new Error(`SECURITY_BLOCKED: Remote 3D resource fetch blocked (${url})`);
+        const trimmed = url.trim();
+        if (REMOTE_URI_PATTERN.test(trimmed)) {
+          throw new Error(`SECURITY_BLOCKED: Remote 3D resource fetch blocked (${trimmed})`);
         }
-        return url;
+        if (!/^data:/i.test(trimmed) && !/^blob:/i.test(trimmed)) {
+          throw new Error(`SECURITY_BLOCKED: External local 3D resource fetch disabled (${trimmed})`);
+        }
+        return trimmed;
       });
 
       const loader = new GLTFLoader(manager);
@@ -292,7 +288,7 @@ export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProp
             mixerRef.current = mixer;
           }
 
-          setStats({
+          const nextStats: ModelStats = {
             meshes,
             triangles,
             vertices,
@@ -304,7 +300,15 @@ export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProp
               Number(size.z.toFixed(2)),
             ],
             animations: gltf.animations.map((a, idx) => a.name || `Clip ${idx + 1}`),
-          });
+            gltfVersion: report.gltfVersion,
+            byteLength: file.size,
+          };
+          setStats(nextStats);
+          onInspected?.(report, nextStats);
+          const snap = captureRef.current?.();
+          if (snap) {
+            onCapturePreview?.(snap);
+          }
         },
         (err) => {
           if (!cancelled) {
@@ -434,47 +438,95 @@ export function Model3DViewer({ file, sniffed, lowPowerMode }: Model3DViewerProp
               {animPlaying ? 'Pause Anim' : 'Play Anim'}
             </button>
           )}
+          {onCapturePreview && stats && (
+            <button
+              type="button"
+              onClick={() => {
+                const snap = captureRef.current?.();
+                if (snap) onCapturePreview(snap);
+              }}
+              className="ga-btn-chip"
+            >
+              <Camera className="h-3.5 w-3.5" /> Capture Preview
+            </button>
+          )}
         </div>
         <span className="inline-flex items-center gap-1 text-xs font-mono ga-text-muted">
-          <Box className="h-3.5 w-3.5" /> Remote URIs Blocked
+          <Box className="h-3.5 w-3.5" /> Local-Only • External URIs Blocked
         </span>
       </div>
 
       <div
         ref={mountRef}
-        className="h-[440px] w-full overflow-hidden rounded-2xl border"
+        className="h-[360px] w-full overflow-hidden rounded-2xl border sm:h-[440px]"
         style={{ borderColor: 'var(--ga-border)' }}
         aria-label={`Interactive 3D viewport for ${sniffed.sanitizedFilename}`}
       />
 
       {stats && (
-        <div className="grid grid-cols-2 gap-2 rounded-xl border p-3 text-xs sm:grid-cols-5 ga-surface">
+        <div className="grid grid-cols-2 gap-2 rounded-xl border p-3 text-xs sm:grid-cols-4 lg:grid-cols-8 ga-surface">
+          <div>
+            <div className="ga-text-muted">Meshes</div>
+            <div className="font-mono font-semibold">{stats.meshes}</div>
+          </div>
           <div>
             <div className="ga-text-muted">Triangles</div>
             <div className="font-mono font-semibold">{stats.triangles.toLocaleString()}</div>
           </div>
           <div>
-            <div className="ga-text-muted">Vertices</div>
-            <div className="font-mono font-semibold">{stats.vertices.toLocaleString()}</div>
+            <div className="ga-text-muted">Materials</div>
+            <div className="font-mono font-semibold">{stats.materials.length}</div>
           </div>
           <div>
-            <div className="ga-text-muted">Meshes / Tex</div>
-            <div className="font-mono font-semibold">
-              {stats.meshes} / {stats.textures}
-            </div>
+            <div className="ga-text-muted">Textures</div>
+            <div className="font-mono font-semibold">{stats.textures}</div>
+          </div>
+          <div>
+            <div className="ga-text-muted">Animations</div>
+            <div className="font-mono font-semibold">{stats.animations.length}</div>
           </div>
           <div>
             <div className="ga-text-muted">Bounds (m)</div>
             <div className="font-mono">{stats.dimensions.join(' × ')}</div>
           </div>
           <div>
-            <div className="ga-text-muted">Materials</div>
-            <div className="truncate font-mono" title={stats.materials.join(', ')}>
-              {stats.materials.length > 0 ? stats.materials.join(', ') : 'Default'}
-            </div>
+            <div className="ga-text-muted">glTF Ver</div>
+            <div className="font-mono font-semibold">{stats.gltfVersion}</div>
+          </div>
+          <div>
+            <div className="ga-text-muted">File Size</div>
+            <div className="font-mono">{(stats.byteLength / 1048576).toFixed(2)} MiB</div>
           </div>
         </div>
       )}
+
+      {inspection &&
+        (inspection.untrustedEmbeddedMetadata.generator ||
+          inspection.untrustedEmbeddedMetadata.copyright) && (
+          <div
+            className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border px-3 py-2 text-xs"
+            style={{
+              background: 'var(--ga-warning-bg)',
+              borderColor: 'var(--ga-warning-border)',
+              color: 'var(--ga-warning-text)',
+            }}
+          >
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              Untrusted Embedded Metadata (never proof of authorship):
+            </span>
+            {inspection.untrustedEmbeddedMetadata.generator && (
+              <span className="font-mono">
+                Generator: {inspection.untrustedEmbeddedMetadata.generator}
+              </span>
+            )}
+            {inspection.untrustedEmbeddedMetadata.copyright && (
+              <span className="font-mono">
+                Copyright: {inspection.untrustedEmbeddedMetadata.copyright}
+              </span>
+            )}
+          </div>
+        )}
     </div>
   );
 }

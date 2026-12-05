@@ -1,9 +1,9 @@
 # CHM Multiple Purpose Module (CHM-MPM)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-**Status:** v0.1.0 — Local-First Modular Implementation + Complete Phase 0 Architecture & Security Specs
+**Status:** v0.2.0 — Universal Creative Asset Provenance (UCAP) + Local-First Modular Implementation & Architecture Specs
 
-**CHM Multiple Purpose Module (CHM-MPM)** is an independent, local-first, MIT-licensed **Creative Provenance, Asset Relationship Management & Local Media Viewing Toolkit** designed as an optional ecosystem companion to [Certified Handmade](https://github.com/cert0handmade/hand-drawing-art-DRM-Toolkit) (`https://www.certified-handmade.com/`).
+**CHM Multiple Purpose Module (CHM-MPM)** is an independent, local-first, MIT-licensed **Universal Creative Asset Provenance (UCAP), Asset Relationship Management & Local Media Viewing Toolkit** designed as an optional ecosystem companion to [Certified Handmade](https://github.com/cert0handmade/hand-drawing-art-DRM-Toolkit) (`https://www.certified-handmade.com/`).
 
 ## Quick Start
 
@@ -40,6 +40,7 @@ npm run build    # Typecheck + production build with strict lazy 3D chunking
 ## Documentation Index
 
 ### Architecture & Audit
+- [Universal Creative Asset Provenance (UCAP) Architecture & Guide](./docs/UCAP-ARCHITECTURE.md)
 - [Product Scope](./docs/PRODUCT-SCOPE.md)
 - [Repository & Ecosystem Audit](./docs/REPOSITORY-AUDIT.md)
 - [System Architecture](./docs/ARCHITECTURE.md)

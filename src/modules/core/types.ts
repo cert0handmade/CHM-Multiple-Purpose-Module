@@ -5,6 +5,10 @@ export interface SniffedMediaInfo {
   declaredMime: string;
   mimeMismatch: boolean;
   extension: string;
+  /** Human-readable format code, e.g., PNG, JPEG, WebP, SVG, GIF, APNG, MP4, WebM, GLB, GLTF, BLEND, FBX, OBJ, STL */
+  fileFormat?: string;
+  /** True when the format is explicitly recognized by CHM-MPM; false for unknown/unsupported binary blobs */
+  isKnownFormat?: boolean;
   sanitizedFilename: string;
   viewerKind: ViewerKind;
   isAnimated: boolean;
