@@ -16,6 +16,11 @@ import {
   type BeginnerTask,
 } from './components/BeginnerWorkspace';
 import { DetailedWorkspace } from './components/DetailedWorkspace';
+import {
+  GalleryDeck,
+  type GalleryDeckItem,
+  type GallerySceneId,
+} from './components/GalleryDeck';
 import { OnboardingModal } from './components/OnboardingModal';
 import { QrVerificationBanner } from './components/QrVerificationBanner';
 import type { GltfInspectionReport } from './modules/3d/gltfInspector';
@@ -59,6 +64,16 @@ const Model3DViewer = lazy(() =>
 );
 
 type InterfaceMode = 'beginner' | 'detailed';
+
+function mapAssetToGalleryScene(asset: BeginnerLoadedAsset): GallerySceneId {
+  const mime = (asset.sniffed.detectedMime || '').toLowerCase();
+  const kind = asset.sniffed.viewerKind;
+  if (kind === '3d') return '3d';
+  if (kind === 'video' || mime.startsWith('video/')) return 'video';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (kind === 'animation' || mime === 'image/gif') return 'gif';
+  return 'art';
+}
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
@@ -527,6 +542,32 @@ export default function App() {
             lang={lang}
             onDismiss={() => setQrHashData(null)}
           />
+        )}
+
+        {/* GalleryDeck: 5-Scene Pull-Tabs with Load Balancing */}
+        {loadedAssets.length > 0 && (
+          <div className="mb-4">
+            <GalleryDeck
+              items={loadedAssets.map<GalleryDeckItem>((asset) => ({
+                id: asset.assetId,
+                title: asset.file.name,
+                scene: mapAssetToGalleryScene(asset),
+                thumbnailUrl: previewMap[asset.assetId],
+                verified:
+                  asset.integrity.status === 'ready' && Boolean(asset.integrity.sha256Hex),
+                sha256Short: asset.integrity.sha256Hex?.slice(0, 12),
+                triangleCount: modelStatsMap[asset.assetId]?.triangles,
+                byteLength: asset.file.size,
+              }))}
+              mode={mode === 'beginner' ? 'simple' : 'advance'}
+              onModeChange={(next) => setMode(next === 'simple' ? 'beginner' : 'detailed')}
+              onSelectItem={(item) => setSelectedAssetId(item.id)}
+              onSceneUnload={() => {
+                // Release active heavy viewer when switching away from a scene
+                setSelectedAssetId(null);
+              }}
+            />
+          </div>
         )}
 
         {/* Distinct Mode Environments */}

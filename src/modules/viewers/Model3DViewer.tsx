@@ -20,6 +20,11 @@ import {
 } from '../3d/gltfInspector';
 import type { GltfInspectionReport } from '../3d/gltfInspector';
 import { MPM_RESOURCE_BUDGET } from '../core/resourceBudget';
+import {
+  detectBrowserDevicePolicy,
+  shouldCullSubMesh,
+  type PerformanceTier,
+} from '../core/deviceProfiler';
 import type { SniffedMediaInfo } from '../core/types';
 
 export interface ModelStats {
@@ -32,6 +37,8 @@ export interface ModelStats {
   animations: string[];
   gltfVersion: string;
   byteLength: number;
+  culledMeshes?: number;
+  performanceTier?: PerformanceTier;
 }
 
 interface Model3DViewerProps {
@@ -155,6 +162,18 @@ export function Model3DViewer({
 
       if (!mount || cancelled) return;
 
+      const devicePolicy = detectBrowserDevicePolicy();
+      const effectiveLowPower = lowPowerMode || devicePolicy.tier >= 2;
+
+      if (!devicePolicy.enableWebGL) {
+        setError(
+          lang === 'ja'
+            ? '超軽量モード（Tier 3）を自動適用しました。WebGLを起動せず静的情報のみ表示します（SHA-256検証は引き続き利用できます）。'
+            : 'Ultra-Safe Static Mode (Tier 3) auto-enabled to protect low-spec GPU. SHA-256 verification remains available.',
+        );
+        return;
+      }
+
       const scene = new THREE.Scene();
       scene.background = new THREE.Color(0x1e293b);
       sceneRef.current = scene;
@@ -168,15 +187,17 @@ export function Model3DViewer({
 
       try {
         renderer = new THREE.WebGLRenderer({
-          antialias: !lowPowerMode,
-          powerPreference: lowPowerMode ? 'low-power' : 'default',
+          antialias: devicePolicy.enableAntialias && !effectiveLowPower,
+          powerPreference: effectiveLowPower ? 'low-power' : 'default',
         });
       } catch {
         setError('WebGL is unavailable in this browser/device.');
         return;
       }
 
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowPowerMode ? 1 : 2));
+      renderer.setPixelRatio(
+        Math.min(window.devicePixelRatio || 1, effectiveLowPower ? 1 : devicePolicy.maxDpr),
+      );
       renderer.setSize(mount.clientWidth, mount.clientHeight);
       mount.innerHTML = '';
       mount.appendChild(renderer.domElement);
@@ -277,6 +298,58 @@ export function Model3DViewer({
           const size = box.getSize(new THREE.Vector3());
           const center = box.getCenter(new THREE.Vector3());
           const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+          const rootSphere = box.getBoundingSphere(new THREE.Sphere());
+          const rootRadius = Math.max(rootSphere.radius, 0.001);
+
+          // Auto-culling & material downgrade for low-spec tiers
+          let culledMeshes = 0;
+          const runtimePolicy = detectBrowserDevicePolicy(triangles);
+          if (
+            runtimePolicy.smallMeshCullRatio > 0 ||
+            runtimePolicy.forceBackfaceCulling ||
+            runtimePolicy.downgradeToLambert
+          ) {
+            const meshBox = new THREE.Box3();
+            const meshSphere = new THREE.Sphere();
+            gltf.scene.traverse((obj) => {
+              if (!(obj as THREE.Mesh).isMesh) return;
+              const mesh = obj as THREE.Mesh;
+              mesh.frustumCulled = true;
+
+              if (runtimePolicy.smallMeshCullRatio > 0) {
+                meshBox.setFromObject(mesh);
+                meshBox.getBoundingSphere(meshSphere);
+                if (shouldCullSubMesh(meshSphere.radius, rootRadius, runtimePolicy)) {
+                  mesh.visible = false;
+                  culledMeshes++;
+                  return;
+                }
+              }
+
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              const nextMats = mats.map((m) => {
+                if (runtimePolicy.forceBackfaceCulling) {
+                  m.side = THREE.FrontSide;
+                }
+                if (
+                  runtimePolicy.downgradeToLambert &&
+                  m instanceof THREE.MeshStandardMaterial
+                ) {
+                  const lambert = new THREE.MeshLambertMaterial({
+                    color: m.color.clone(),
+                    map: m.map,
+                    transparent: m.transparent,
+                    opacity: m.opacity,
+                    side: runtimePolicy.forceBackfaceCulling ? THREE.FrontSide : m.side,
+                  });
+                  m.dispose();
+                  return lambert;
+                }
+                return m;
+              });
+              mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+            });
+          }
 
           const fitCamera = () => {
             camera.position.set(center.x + maxDim * 1.4, center.y + maxDim * 0.9, center.z + maxDim * 1.6);
@@ -307,6 +380,8 @@ export function Model3DViewer({
             animations: gltf.animations.map((a, idx) => a.name || `Clip ${idx + 1}`),
             gltfVersion: report.gltfVersion,
             byteLength: file.size,
+            culledMeshes,
+            performanceTier: runtimePolicy.tier,
           };
           setStats(nextStats);
           onInspected?.(report, nextStats);
