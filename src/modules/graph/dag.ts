@@ -37,6 +37,10 @@ export interface AssetNode {
   mediaKind: ViewerKind;
   /** Optional self-declared creation timestamp (ISO 8601) */
   createdAt?: string;
+  /** Local workspace registration timestamp (ISO 8601), distinct from declared creation time */
+  registeredAt?: string;
+  /** Additional user-facing filename aliases when duplicate bytes are loaded under another name */
+  aliases?: string[];
   /** Optional self-declared description */
   description?: string;
   /** Optional self-declared license identifier (e.g., CC-BY-4.0, All Rights Reserved) */

@@ -29,21 +29,38 @@ export interface ParsedQrVerificationHash {
   version: string;
   projectId: string;
   assetId: string;
+  /** Full 64-char SHA-256 hex (preferred) or legacy 32-char prefix */
+  sha256: string;
+  /** Backward-compatible alias for the digest prefix */
   sha256Prefix: string;
+  isFullDigest: boolean;
   byteLength: number;
   publicKeyFingerprint?: string;
+}
+
+export type QrMatchOutcome = 'match-confirmed' | 'mismatch-detected' | 'not-yet-verified';
+
+export interface QrEvaluationResult {
+  outcome: QrMatchOutcome;
+  digestMatched: boolean;
+  byteLengthMatched: boolean;
+  usedFullDigest: boolean;
+  signatureVerified: false;
+  publicKeyAuthenticated: false;
+  reason: string;
 }
 
 /**
  * Builds a compact, self-contained, 100% local-first URL-fragment payload for the QR code.
  * Smartphones open the verifier directly, while the `#ucap=...` fragment is NEVER sent to any server.
+ * Encodes the full 64-character SHA-256 digest whenever available.
  */
 export function buildLocalVerificationQrPayload(data: AuthCardData): string {
   const params = new URLSearchParams();
   params.set('ucap', '1');
   params.set('p', data.projectId.slice(0, 24));
   params.set('a', data.assetId.slice(0, 24));
-  params.set('h', data.sha256Hex.slice(0, 32).toLowerCase());
+  params.set('h', data.sha256Hex.trim().toLowerCase().slice(0, 64));
   params.set('b', String(data.byteLength));
   if (data.publicKeyFingerprint) {
     params.set('k', data.publicKeyFingerprint.slice(0, 20));
@@ -52,25 +69,87 @@ export function buildLocalVerificationQrPayload(data: AuthCardData): string {
 }
 
 /**
- * Parses a `#ucap=1&p=...&a=...&h=...&b=...` URL fragment locally in the browser.
+ * Parses and validates a `#ucap=1&p=...&a=...&h=...&b=...` URL fragment locally in the browser.
+ * Supports both full 64-hex SHA-256 digests and legacy 32-hex prefixes.
  */
 export function parseLocalVerificationUrlHash(hash: string): ParsedQrVerificationHash | null {
   const cleaned = hash.startsWith('#') ? hash.slice(1) : hash;
   if (!cleaned || !cleaned.includes('ucap=')) return null;
   const params = new URLSearchParams(cleaned);
-  const version = params.get('ucap');
-  const projectId = params.get('p');
-  const assetId = params.get('a');
-  const sha256Prefix = params.get('h');
-  const byteLength = Number(params.get('b') ?? '0');
-  if (!version || !projectId || !assetId || !sha256Prefix) return null;
+  const version = params.get('ucap')?.trim();
+  const projectId = params.get('p')?.trim();
+  const assetId = params.get('a')?.trim();
+  const rawHash = params.get('h')?.trim().toLowerCase();
+  const rawBytes = params.get('b')?.trim();
+  if (!version || version !== '1' || !projectId || !assetId || !rawHash) return null;
+  // Require valid hex of at least 16 chars (legacy 32 or full 64) and at most 64 chars
+  if (!/^[0-9a-f]{16,64}$/.test(rawHash)) return null;
+  const byteLength = rawBytes ? Number(rawBytes) : 0;
+  if (!Number.isFinite(byteLength) || byteLength < 0 || !Number.isInteger(byteLength)) return null;
+  const keyFp = params.get('k')?.trim() || undefined;
   return {
     version,
     projectId,
     assetId,
-    sha256Prefix,
-    byteLength: Number.isFinite(byteLength) ? byteLength : 0,
-    publicKeyFingerprint: params.get('k') ?? undefined,
+    sha256: rawHash,
+    sha256Prefix: rawHash.slice(0, 32),
+    isFullDigest: rawHash.length === 64,
+    byteLength,
+    publicKeyFingerprint: keyFp,
+  };
+}
+
+/**
+ * Evaluates a parsed QR payload against a locally hashed file.
+ * Epistemic guarantee: a QR match only confirms file hash & byte-length equality —
+ * it is NOT a verified digital signature and does NOT authenticate creator identity.
+ */
+export function evaluateQrAgainstLocalFile(
+  qr: ParsedQrVerificationHash,
+  localFile?: { sha256Hex?: string; byteLength: number } | null,
+): QrEvaluationResult {
+  if (!localFile || !localFile.sha256Hex) {
+    return {
+      outcome: 'not-yet-verified',
+      digestMatched: false,
+      byteLengthMatched: false,
+      usedFullDigest: qr.isFullDigest,
+      signatureVerified: false,
+      publicKeyAuthenticated: false,
+      reason: 'Load the original file locally to compare its SHA-256 digest and byte size against this QR record.',
+    };
+  }
+
+  const localHex = localFile.sha256Hex.trim().toLowerCase();
+  const digestMatched = qr.isFullDigest
+    ? localHex === qr.sha256
+    : localHex.startsWith(qr.sha256);
+  const byteLengthMatched = qr.byteLength === 0 || localFile.byteLength === qr.byteLength;
+
+  if (digestMatched && byteLengthMatched) {
+    return {
+      outcome: 'match-confirmed',
+      digestMatched: true,
+      byteLengthMatched: true,
+      usedFullDigest: qr.isFullDigest,
+      signatureVerified: false,
+      publicKeyAuthenticated: false,
+      reason: qr.isFullDigest
+        ? 'Full SHA-256 digest and file size match the QR record. Note: QR matching checks file integrity only — it is not a digital signature.'
+        : 'Legacy 32-character SHA-256 prefix and file size match the QR record. For full cryptographic verification, load the signed .chmproj.json manifest.',
+    };
+  }
+
+  return {
+    outcome: 'mismatch-detected',
+    digestMatched,
+    byteLengthMatched,
+    usedFullDigest: qr.isFullDigest,
+    signatureVerified: false,
+    publicKeyAuthenticated: false,
+    reason: !digestMatched
+      ? 'The local file SHA-256 digest does not match this QR record (file may have been modified or is a different file).'
+      : 'The local file size does not match the byte length recorded in this QR payload.',
   };
 }
 

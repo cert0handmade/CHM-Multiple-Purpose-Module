@@ -24,9 +24,10 @@ import type { SniffedMediaInfo } from '../core/types';
 interface PhotoViewerProps {
   file: Blob;
   sniffed: SniffedMediaInfo;
+  lang?: 'ja' | 'en';
 }
 
-export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
+export function PhotoViewer({ file, sniffed, lang = 'en' }: PhotoViewerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -141,7 +142,9 @@ export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
         }}
       >
         <ShieldAlert className="h-8 w-8" />
-        <p className="text-sm font-semibold">Photo Viewer Safety Guard</p>
+        <p className="text-sm font-semibold">
+          {lang === 'ja' ? '写真ビューアー安全ガード' : 'Photo Viewer Safety Guard'}
+        </p>
         <p className="max-w-md text-xs opacity-90">{error}</p>
       </div>
     );
@@ -156,8 +159,8 @@ export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
             type="button"
             onClick={() => setZoom((z) => Math.max(0.1, Number((z / 1.25).toFixed(2))))}
             className="ga-btn-icon"
-            aria-label="Zoom out"
-            title="Zoom out"
+            aria-label={lang === 'ja' ? '縮小' : 'Zoom out'}
+            title={lang === 'ja' ? '縮小' : 'Zoom out'}
           >
             <ZoomOut className="h-4 w-4" />
           </button>
@@ -168,8 +171,8 @@ export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
             type="button"
             onClick={() => setZoom((z) => Math.min(16, Number((z * 1.25).toFixed(2))))}
             className="ga-btn-icon"
-            aria-label="Zoom in"
-            title="Zoom in"
+            aria-label={lang === 'ja' ? '拡大' : 'Zoom in'}
+            title={lang === 'ja' ? '拡大' : 'Zoom in'}
           >
             <ZoomIn className="h-4 w-4" />
           </button>
@@ -177,17 +180,17 @@ export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
             type="button"
             onClick={handleReset}
             className="ga-btn-chip"
-            title="Fit to screen"
+            title={lang === 'ja' ? '画面に合わせる' : 'Fit to screen'}
           >
-            <RotateCcw className="h-3.5 w-3.5" /> Fit
+            <RotateCcw className="h-3.5 w-3.5" /> {lang === 'ja' ? '全体表示' : 'Fit'}
           </button>
           <button
             type="button"
             onClick={() => setCheckerboard((c) => !c)}
             className={`ga-btn-chip ${checkerboard ? 'ga-btn-chip-active' : ''}`}
-            title="Toggle transparency grid"
+            title={lang === 'ja' ? '透過グリッド切替' : 'Toggle transparency grid'}
           >
-            <Grid className="h-3.5 w-3.5" /> Grid
+            <Grid className="h-3.5 w-3.5" /> {lang === 'ja' ? 'グリッド' : 'Grid'}
           </button>
         </div>
 
@@ -208,8 +211,8 @@ export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
             type="button"
             onClick={handleFullscreen}
             className="ga-btn-icon"
-            aria-label="Toggle fullscreen"
-            title="Fullscreen"
+            aria-label={lang === 'ja' ? '全画面切替' : 'Toggle fullscreen'}
+            title={lang === 'ja' ? '全画面' : 'Fullscreen'}
           >
             <Maximize2 className="h-4 w-4" />
           </button>
@@ -229,8 +232,17 @@ export function PhotoViewer({ file, sniffed }: PhotoViewerProps) {
         >
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>
-            <strong>GPS / Location EXIF Detected:</strong> Original bytes are untouched, and EXIF
-            metadata is excluded from exported `.chmproj.json` manifests by default.
+            {lang === 'ja' ? (
+              <>
+                <strong>GPS / 位置情報 EXIF を検出しました:</strong> 原本ファイルは変更されず、エクスポートする
+                .chmproj.json には既定で含まれません。
+              </>
+            ) : (
+              <>
+                <strong>GPS / Location EXIF Detected:</strong> Original bytes are untouched, and EXIF
+                metadata is excluded from exported `.chmproj.json` manifests by default.
+              </>
+            )}
           </span>
         </div>
       )}

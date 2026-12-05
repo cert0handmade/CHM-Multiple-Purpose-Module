@@ -8,6 +8,7 @@ interface AnimationViewerProps {
   file: Blob;
   sniffed: SniffedMediaInfo;
   reducedMotion: boolean;
+  lang?: 'ja' | 'en';
 }
 
 interface AnimationHeaderStats {
@@ -16,13 +17,19 @@ interface AnimationHeaderStats {
   supportsImageDecoder: boolean;
 }
 
-export function AnimationViewer({ file, sniffed, reducedMotion }: AnimationViewerProps) {
+export function AnimationViewer({
+  file,
+  sniffed,
+  reducedMotion,
+  lang = 'en',
+}: AnimationViewerProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [playing, setPlaying] = useState(!reducedMotion);
   const [frameIndex, setFrameIndex] = useState(0);
   const [stats, setStats] = useState<AnimationHeaderStats>({ supportsImageDecoder: false });
   const [error, setError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const decoderRef = useRef<ImageDecoder | null>(null);
 
   useEffect(() => {
@@ -118,6 +125,32 @@ export function AnimationViewer({ file, sniffed, reducedMotion }: AnimationViewe
     }
   };
 
+  // Ensure paused canvas always shows the current frame (works with or without ImageDecoder)
+  useEffect(() => {
+    if (playing) return;
+    if (decoderRef.current && stats.supportsImageDecoder) {
+      void drawFrame(frameIndex);
+      return;
+    }
+    if (objectUrl && canvasRef.current) {
+      const drawFallback = (img: HTMLImageElement) => {
+        if (!canvasRef.current || img.naturalWidth === 0 || img.naturalHeight === 0) return;
+        canvasRef.current.width = img.naturalWidth;
+        canvasRef.current.height = img.naturalHeight;
+        const ctx = canvasRef.current.getContext('2d');
+        ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+        ctx?.drawImage(img, 0, 0);
+      };
+      if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+        drawFallback(imgRef.current);
+      } else {
+        const probe = new Image();
+        probe.onload = () => drawFallback(probe);
+        probe.src = objectUrl;
+      }
+    }
+  }, [playing, objectUrl, stats.supportsImageDecoder]);
+
   if (error) {
     return (
       <div
@@ -210,6 +243,7 @@ export function AnimationViewer({ file, sniffed, reducedMotion }: AnimationViewe
       >
         {playing && objectUrl ? (
           <img
+            ref={imgRef}
             src={objectUrl}
             alt={sniffed.sanitizedFilename}
             className="max-h-full max-w-full object-contain"
@@ -218,7 +252,11 @@ export function AnimationViewer({ file, sniffed, reducedMotion }: AnimationViewe
           <canvas
             ref={canvasRef}
             className="max-h-full max-w-full object-contain"
-            aria-label={`Paused frame ${frameIndex + 1} of ${sniffed.sanitizedFilename}`}
+            aria-label={
+              lang === 'ja'
+                ? `${sniffed.sanitizedFilename} の一時停止フレーム ${frameIndex + 1}`
+                : `Paused frame ${frameIndex + 1} of ${sniffed.sanitizedFilename}`
+            }
           />
         )}
       </div>

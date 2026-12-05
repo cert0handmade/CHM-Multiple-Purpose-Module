@@ -187,7 +187,9 @@ export function UnifiedAssetInspector({
       sha256Hex: integrity.sha256Hex,
       byteLength: sniffed.byteLength,
       creatorDisplayName: manifest.creator?.declaredDisplayName,
-      creatorDeclaration: manifest.declaration?.creationMethod || 'human-authored',
+      creatorDeclaration:
+        manifest.declaration?.creationMethod ||
+        (lang === 'ja' ? '未申告 (Undeclared)' : 'Undeclared'),
       publicKeyFingerprint:
         verification.verifiedFingerprint || manifest.creator?.publicKeyFingerprint,
       signatureState: verification.signatureState,

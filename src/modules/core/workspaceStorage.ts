@@ -1,3 +1,4 @@
+import { parseAndVerifyManifest } from '../manifest/manifest';
 import type { ChmMpmManifestV1 } from '../manifest/manifest';
 
 const DB_NAME = 'chm-mpm-workspace-v1';
@@ -40,12 +41,18 @@ export async function saveWorkspaceDraft(manifest: ChmMpmManifestV1): Promise<vo
 export async function loadWorkspaceDraft(): Promise<ChmMpmManifestV1 | null> {
   const db = await openWorkspaceDb();
   try {
-    return await new Promise<ChmMpmManifestV1 | null>((resolve, reject) => {
+    const raw = await new Promise<unknown>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).get(DRAFT_KEY);
-      req.onsuccess = () => resolve((req.result as ChmMpmManifestV1 | undefined) ?? null);
+      req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error ?? new Error('Failed to load workspace draft'));
     });
+    if (!raw || typeof raw !== 'object') return null;
+    const validated = await parseAndVerifyManifest(JSON.stringify(raw));
+    if (!validated.manifest) {
+      return null;
+    }
+    return validated.manifest;
   } finally {
     db.close();
   }

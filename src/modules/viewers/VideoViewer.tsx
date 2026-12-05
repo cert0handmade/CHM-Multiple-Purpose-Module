@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, Film, Gauge, Volume2, VolumeX } from 'lucide-react';
 import { globalObjectUrlRegistry } from '../core/objectUrlRegistry';
+import { MPM_RESOURCE_BUDGET } from '../core/resourceBudget';
 import type { SniffedMediaInfo } from '../core/types';
 
 interface VideoViewerProps {
   file: Blob;
   sniffed: SniffedMediaInfo;
+  lang?: 'ja' | 'en';
 }
 
-export function VideoViewer({ file, sniffed }: VideoViewerProps) {
+export function VideoViewer({ file, sniffed, lang = 'en' }: VideoViewerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [muted, setMuted] = useState(true);
@@ -21,6 +23,15 @@ export function VideoViewer({ file, sniffed }: VideoViewerProps) {
     setError(null);
     setMeta(null);
     setPosterUrl(null);
+    if (file.size > MPM_RESOURCE_BUDGET.videoMaxFileBytes) {
+      setObjectUrl(null);
+      setError(
+        lang === 'ja'
+          ? `動画ファイルサイズが安全な上限（${Math.round(MPM_RESOURCE_BUDGET.videoMaxFileBytes / (1024 * 1024 * 1024))} GiB）を超えています。SHA-256 計算は引き続き利用できます。`
+          : `Video file size exceeds safe playback limit (${Math.round(MPM_RESOURCE_BUDGET.videoMaxFileBytes / (1024 * 1024 * 1024))} GiB). SHA-256 hashing remains available.`,
+      );
+      return;
+    }
     const url = globalObjectUrlRegistry.create(file);
     setObjectUrl(url);
 
@@ -34,7 +45,7 @@ export function VideoViewer({ file, sniffed }: VideoViewerProps) {
       globalObjectUrlRegistry.revoke(url);
       setObjectUrl(null);
     };
-  }, [file]);
+  }, [file, lang]);
 
   const handleCapturePoster = () => {
     const v = videoRef.current;

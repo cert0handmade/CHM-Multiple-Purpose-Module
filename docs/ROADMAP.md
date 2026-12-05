@@ -1,6 +1,6 @@
 # Staged Development Roadmap
 
-**Status:** Design Specification (Phase 0 — No Implementation Started)  
+**Status:** Active Implementation (v0.1.0 — Phases 0–4 Core Subsystems, UCAP, and Beginner/Detailed UX Implemented)  
 **Note:** Complexity is estimated qualitatively (`Low` / `Medium` / `High`) rather than inventing arbitrary calendar dates before stakeholder approval.
 
 ---

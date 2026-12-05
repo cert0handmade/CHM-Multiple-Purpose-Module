@@ -1,32 +1,42 @@
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   ExternalLink,
-  FolderOpen,
   Globe,
   Moon,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  UploadCloud,
   Zap,
 } from 'lucide-react';
-import { IntegrityBadgeBar } from './components/IntegrityBadgeBar';
-import { RelationshipWorkspacePanel } from './components/RelationshipWorkspacePanel';
-import { UnifiedAssetInspector } from './components/UnifiedAssetInspector';
+import {
+  BeginnerWorkspace,
+  type BeginnerLoadedAsset,
+  type BeginnerTask,
+} from './components/BeginnerWorkspace';
+import { DetailedWorkspace } from './components/DetailedWorkspace';
+import { OnboardingModal } from './components/OnboardingModal';
+import { QrVerificationBanner } from './components/QrVerificationBanner';
 import type { GltfInspectionReport } from './modules/3d/gltfInspector';
 import type { ChmVerificationResult } from './modules/chm-adapter/adapter';
-import { computeStreamingSha256 } from './modules/core/hashClient';
+import {
+  computeStreamingSha256,
+  globalHashQueue,
+  type HashQueueStatus,
+} from './modules/core/hashClient';
 import { sniffMediaFile } from './modules/core/sniffer';
-import type { IntegrityDigestState, SniffedMediaInfo } from './modules/core/types';
 import {
   getMpmPreference,
   loadWorkspaceDraft,
   setMpmPreference,
 } from './modules/core/workspaceStorage';
 import type { AssetNode } from './modules/graph/dag';
-import { createEmptyManifest } from './modules/manifest/manifest';
-import type { ChmMpmManifestV1, ManifestVerificationResult } from './modules/manifest/manifest';
+import {
+  createEmptyManifest,
+  type ChmMpmManifestV1,
+  type ManifestVerificationResult,
+} from './modules/manifest/manifest';
 import {
   parseLocalVerificationUrlHash,
   type ParsedQrVerificationHash,
@@ -48,12 +58,7 @@ const Model3DViewer = lazy(() =>
   import('./modules/viewers/Model3DViewer').then((m) => ({ default: m.Model3DViewer })),
 );
 
-interface LoadedLocalAsset {
-  assetId: string;
-  file: File;
-  sniffed: SniffedMediaInfo;
-  integrity: IntegrityDigestState;
-}
+type InterfaceMode = 'beginner' | 'detailed';
 
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
@@ -62,9 +67,35 @@ export default function App() {
   const [lang, setLang] = useState<'ja' | 'en'>(() =>
     getMpmPreference('lang', 'ja') === 'en' ? 'en' : 'ja',
   );
+  const [mode, setMode] = useState<InterfaceMode>(() => {
+    const saved = getMpmPreference('mode', 'beginner');
+    return saved === 'detailed' || saved === 'advanced' ? 'detailed' : 'beginner';
+  });
+  const [beginnerTask, setBeginnerTask] = useState<BeginnerTask>('home');
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(
+    () => getMpmPreference('onboarding_seen', 'no') !== 'yes',
+  );
+  const [lowPowerMode, setLowPowerMode] = useState<boolean>(
+    () => getMpmPreference('low_power', 'off') === 'on',
+  );
+  const [reducedMotion, setReducedMotion] = useState(false);
   const [qrHashData, setQrHashData] = useState<ParsedQrVerificationHash | null>(() =>
     typeof window !== 'undefined' ? parseLocalVerificationUrlHash(window.location.hash) : null,
   );
+  const [hashQueueStatus, setHashQueueStatus] = useState<HashQueueStatus>(() =>
+    globalHashQueue.getStatus(),
+  );
+
+  const [loadedAssets, setLoadedAssets] = useState<BeginnerLoadedAsset[]>([]);
+  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [manifest, setManifest] = useState<ChmMpmManifestV1>(() => createEmptyManifest());
+  const [manifestVerify, setManifestVerify] = useState<ManifestVerificationResult | null>(null);
+  const [chmResult, setChmResult] = useState<ChmVerificationResult | null>(null);
+  const [gltfReports, setGltfReports] = useState<Record<string, GltfInspectionReport>>({});
+  const [modelStatsMap, setModelStatsMap] = useState<Record<string, ModelStats>>({});
+  const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
+
+  const abortMapRef = useRef<Map<string, AbortController>>(new Map());
 
   useEffect(() => {
     const onHashChange = () => {
@@ -73,25 +104,6 @@ export default function App() {
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
-  const [advancedMode, setAdvancedMode] = useState<boolean>(
-    () => getMpmPreference('mode', 'simple') === 'advanced',
-  );
-  const [lowPowerMode, setLowPowerMode] = useState<boolean>(
-    () => getMpmPreference('low_power', 'off') === 'on',
-  );
-  const [reducedMotion, setReducedMotion] = useState(false);
-
-  const [loadedAssets, setLoadedAssets] = useState<LoadedLocalAsset[]>([]);
-  const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
-  const [manifest, setManifest] = useState<ChmMpmManifestV1>(() => createEmptyManifest());
-  const [manifestVerify, setManifestVerify] = useState<ManifestVerificationResult | null>(null);
-  const [chmResult, setChmResult] = useState<ChmVerificationResult | null>(null);
-  const [gltfReports, setGltfReports] = useState<Record<string, GltfInspectionReport>>({});
-  const [modelStatsMap, setModelStatsMap] = useState<Record<string, ModelStats>>({});
-  const [previewMap, setPreviewMap] = useState<Record<string, string>>({});
-  const [isDragging, setIsDragging] = useState(false);
-
-  const abortMapRef = useRef<Map<string, AbortController>>(new Map());
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -99,16 +111,20 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    document.documentElement.lang = lang;
     setMpmPreference('lang', lang);
   }, [lang]);
 
   useEffect(() => {
-    setMpmPreference('mode', advancedMode ? 'advanced' : 'simple');
-  }, [advancedMode]);
+    setMpmPreference('mode', mode);
+  }, [mode]);
 
   useEffect(() => {
     setMpmPreference('low_power', lowPowerMode ? 'on' : 'off');
+    globalHashQueue.setConcurrency(lowPowerMode ? 1 : 2);
   }, [lowPowerMode]);
+
+  useEffect(() => globalHashQueue.subscribe(setHashQueueStatus), []);
 
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -127,16 +143,86 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  /**
+   * Any user edit to manifest contents MUST invalidate stale signature verification
+   * results and strip obsolete signature/integrity blocks so edited manifests can
+   * never inherit old verification badges.
+   */
+  const handleManifestEdit = useCallback((next: ChmMpmManifestV1) => {
+    const { signature: _sig, integrity: _int, ...unsigned } = next;
+    setManifest(unsigned);
+    setManifestVerify(null);
+  }, []);
+
+  const handleImportManifestResult = useCallback((res: ManifestVerificationResult) => {
+    setManifestVerify(res);
+    if (res.manifest) {
+      setManifest(res.manifest);
+    }
+  }, []);
+
+  const handleCancelHash = useCallback((assetId: string) => {
+    const ctrl = abortMapRef.current.get(assetId);
+    if (ctrl) {
+      ctrl.abort();
+      abortMapRef.current.delete(assetId);
+    }
+    setLoadedAssets((prev) =>
+      prev.map((item) =>
+        item.assetId === assetId
+          ? { ...item, integrity: { ...item.integrity, status: 'aborted' } }
+          : item,
+      ),
+    );
+  }, []);
+
+  const handleRemoveAsset = useCallback((assetId: string) => {
+    const ctrl = abortMapRef.current.get(assetId);
+    if (ctrl) {
+      ctrl.abort();
+      abortMapRef.current.delete(assetId);
+    }
+    setLoadedAssets((prev) => prev.filter((item) => item.assetId !== assetId));
+    setSelectedAssetId((curr) => (curr === assetId ? null : curr));
+    setManifest((prev) => {
+      const { signature: _sig, integrity: _int, ...unsigned } = prev;
+      return {
+        ...unsigned,
+        assets: unsigned.assets.filter((a) => a.assetId !== assetId),
+        relationships: unsigned.relationships.filter(
+          (r) => r.fromAssetId !== assetId && r.toAssetId !== assetId,
+        ),
+      };
+    });
+    setManifestVerify(null);
+  }, []);
+
+  const handleClearSession = useCallback(() => {
+    for (const ctrl of abortMapRef.current.values()) {
+      ctrl.abort();
+    }
+    abortMapRef.current.clear();
+    setLoadedAssets([]);
+    setSelectedAssetId(null);
+    setManifest(createEmptyManifest());
+    setManifestVerify(null);
+    setChmResult(null);
+    setGltfReports({});
+    setModelStatsMap({});
+    setPreviewMap({});
+    setBeginnerTask('home');
+  }, []);
+
   const ingestFiles = useCallback(async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
     for (const file of files) {
       const sniffed = await sniffMediaFile(file, file.name, file.type);
-      const assetId = `asset-${crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Date.now()}`;
+      const tempAssetId = `asset-${crypto.randomUUID ? crypto.randomUUID().slice(0, 8) : Date.now()}`;
 
-      const initialItem: LoadedLocalAsset = {
-        assetId,
+      const initialItem: BeginnerLoadedAsset = {
+        assetId: tempAssetId,
         file,
         sniffed,
         integrity: {
@@ -147,18 +233,17 @@ export default function App() {
       };
 
       setLoadedAssets((prev) => [...prev, initialItem]);
-      setSelectedAssetId(assetId);
+      setSelectedAssetId(tempAssetId);
 
-      // Start streaming SHA-256 in dedicated Web Worker
       const controller = new AbortController();
-      abortMapRef.current.set(assetId, controller);
+      abortMapRef.current.set(tempAssetId, controller);
 
       void computeStreamingSha256(file, {
         signal: controller.signal,
         onProgress: (processedBytes, totalBytes) => {
           setLoadedAssets((prev) =>
             prev.map((item) =>
-              item.assetId === assetId
+              item.assetId === tempAssetId
                 ? {
                     ...item,
                     integrity: {
@@ -174,11 +259,60 @@ export default function App() {
         },
       })
         .then(({ sha256Hex, byteLength }) => {
-          setLoadedAssets((prev) =>
-            prev.map((item) =>
-              item.assetId === assetId
+          let resolvedAssetId = tempAssetId;
+
+          setManifest((prev) => {
+            const existing = prev.assets.find(
+              (a) => a.sha256.toLowerCase() === sha256Hex.toLowerCase() && a.byteLength === byteLength,
+            );
+            if (existing) {
+              resolvedAssetId = existing.assetId;
+              // Record user-facing filename alias if distinct, without duplicating assetId
+              if (
+                existing.filename !== sniffed.sanitizedFilename &&
+                !(existing.aliases ?? []).includes(sniffed.sanitizedFilename)
+              ) {
+                const { signature: _sig, integrity: _int, ...unsigned } = prev;
+                setManifestVerify(null);
+                return {
+                  ...unsigned,
+                  assets: unsigned.assets.map((a) =>
+                    a.assetId === existing.assetId
+                      ? { ...a, aliases: [...(a.aliases ?? []), sniffed.sanitizedFilename] }
+                      : a,
+                  ),
+                };
+              }
+              return prev;
+            }
+
+            const node: AssetNode = {
+              assetId: tempAssetId,
+              filename: sniffed.sanitizedFilename,
+              mimeType: sniffed.detectedMime,
+              fileFormat: sniffed.fileFormat,
+              byteLength,
+              sha256: sha256Hex,
+              mediaKind: sniffed.viewerKind,
+              registeredAt: new Date().toISOString(),
+            };
+            const { signature: _sig, integrity: _int, ...unsigned } = prev;
+            setManifestVerify(null);
+            return { ...unsigned, assets: [...unsigned.assets, node] };
+          });
+
+          setLoadedAssets((prev) => {
+            const alreadyHasCanonical =
+              resolvedAssetId !== tempAssetId &&
+              prev.some((item) => item.assetId === resolvedAssetId);
+            if (alreadyHasCanonical) {
+              return prev.filter((item) => item.assetId !== tempAssetId);
+            }
+            return prev.map((item) =>
+              item.assetId === tempAssetId
                 ? {
                     ...item,
+                    assetId: resolvedAssetId,
                     integrity: {
                       status: 'ready',
                       progressBytes: byteLength,
@@ -187,32 +321,17 @@ export default function App() {
                     },
                   }
                 : item,
-            ),
-          );
-
-          const node: AssetNode = {
-            assetId,
-            filename: sniffed.sanitizedFilename,
-            mimeType: sniffed.detectedMime,
-            fileFormat: sniffed.fileFormat,
-            byteLength,
-            sha256: sha256Hex,
-            mediaKind: sniffed.viewerKind,
-            createdAt: new Date().toISOString(),
-          };
-
-          setManifest((prev) => {
-            if (prev.assets.some((a) => a.sha256 === sha256Hex && a.byteLength === byteLength)) {
-              return prev;
-            }
-            return { ...prev, assets: [...prev.assets, node] };
+            );
           });
+          if (resolvedAssetId !== tempAssetId) {
+            setSelectedAssetId(resolvedAssetId);
+          }
         })
         .catch((err) => {
           if (err instanceof DOMException && err.name === 'AbortError') return;
           setLoadedAssets((prev) =>
             prev.map((item) =>
-              item.assetId === assetId
+              item.assetId === tempAssetId
                 ? {
                     ...item,
                     integrity: {
@@ -226,26 +345,65 @@ export default function App() {
           );
         })
         .finally(() => {
-          abortMapRef.current.delete(assetId);
+          abortMapRef.current.delete(tempAssetId);
         });
     }
   }, []);
 
-  const activeAsset = loadedAssets.find((a) => a.assetId === selectedAssetId) ?? loadedAssets[0] ?? null;
+  const activeAsset =
+    loadedAssets.find((a) => a.assetId === selectedAssetId) ?? loadedAssets[0] ?? null;
 
-  const isCoveredByChm = Boolean(
-    activeAsset?.integrity.sha256Hex &&
-      chmResult?.evidenceHashes.some(
-        (e) =>
-          e.sha256Hex.toLowerCase() === activeAsset.integrity.sha256Hex?.toLowerCase() &&
-          e.byteLength === activeAsset.file.size,
-      ),
+  const renderViewer = useCallback(
+    (asset: BeginnerLoadedAsset) => (
+      <Suspense
+        fallback={
+          <div className="flex h-[320px] items-center justify-center rounded-2xl border text-xs ga-surface ga-text-muted">
+            <Sparkles className="mr-2 h-4 w-4 animate-pulse" />
+            {lang === 'ja' ? 'ビューアーを読み込み中…' : 'Loading viewer…'}
+          </div>
+        }
+      >
+        {asset.sniffed.viewerKind === 'photo' && (
+          <PhotoViewer file={asset.file} sniffed={asset.sniffed} lang={lang} />
+        )}
+        {asset.sniffed.viewerKind === 'animation' && (
+          <AnimationViewer
+            file={asset.file}
+            sniffed={asset.sniffed}
+            reducedMotion={reducedMotion || lowPowerMode}
+            lang={lang}
+          />
+        )}
+        {asset.sniffed.viewerKind === 'video' && (
+          <VideoViewer file={asset.file} sniffed={asset.sniffed} lang={lang} />
+        )}
+        {asset.sniffed.viewerKind === '3d' && (
+          <Model3DViewer
+            file={asset.file}
+            sniffed={asset.sniffed}
+            lowPowerMode={lowPowerMode}
+            lang={lang}
+            onInspected={(report, runtimeStats) => {
+              setGltfReports((prev) => ({ ...prev, [asset.assetId]: report }));
+              if (runtimeStats) {
+                setModelStatsMap((prev) => ({ ...prev, [asset.assetId]: runtimeStats }));
+              }
+            }}
+            onCapturePreview={(pngDataUrl) => {
+              setPreviewMap((prev) => ({ ...prev, [asset.assetId]: pngDataUrl }));
+            }}
+          />
+        )}
+        {asset.sniffed.viewerKind === 'source-only' && <SourceOnlyCard sniffed={asset.sniffed} />}
+      </Suspense>
+    ),
+    [lang, lowPowerMode, reducedMotion],
   );
 
   return (
     <div className="min-h-screen px-4 py-5 sm:px-6">
       <div className="mx-auto flex max-w-6xl flex-col gap-4">
-        {/* Header */}
+        {/* Application Header */}
         <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-4 py-3 ga-surface">
           <div className="flex items-center gap-3">
             <div
@@ -257,34 +415,67 @@ export default function App() {
             <div>
               <h1 className="text-base font-bold tracking-tight">CHM Multiple Purpose Module</h1>
               <p className="text-xs ga-text-muted">
-                {lang === 'ja'
-                  ? 'ローカル完結型 クリエイティブ資産ビューアー & プロヴェナンス関係管理'
-                  : 'Local-First Creative Media Viewer & Asset Provenance Workspace'}
+                {mode === 'beginner'
+                  ? lang === 'ja'
+                    ? 'かんたんモード • 100% ローカル完結'
+                    : 'Beginner Mode • 100% Local-First'
+                  : lang === 'ja'
+                    ? '詳細モード • クリエイティブ資産 & 暗号検証ワークスペース'
+                    : 'Detailed Mode • Creative Asset & Cryptographic Workspace'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Explicit Mode Switcher */}
+            <div
+              role="group"
+              aria-label={lang === 'ja' ? 'インターフェースモード' : 'Interface mode'}
+              className="inline-flex rounded-xl border p-0.5"
+              style={{ borderColor: 'var(--ga-border)', background: 'var(--ga-surface-solid)' }}
+            >
+              <button
+                type="button"
+                onClick={() => setMode('beginner')}
+                aria-pressed={mode === 'beginner'}
+                className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold transition ${
+                  mode === 'beginner'
+                    ? 'bg-[var(--ga-accent-soft)] text-[var(--ga-accent)]'
+                    : 'ga-text-secondary'
+                }`}
+              >
+                {lang === 'ja' ? 'かんたん' : 'Beginner'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('detailed')}
+                aria-pressed={mode === 'detailed'}
+                className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-3 text-xs font-semibold transition ${
+                  mode === 'detailed'
+                    ? 'bg-[var(--ga-accent-soft)] text-[var(--ga-accent)]'
+                    : 'ga-text-secondary'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {lang === 'ja' ? '詳細' : 'Detailed'}
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={() => setAdvancedMode((m) => !m)}
-              className={`ga-btn-chip ${advancedMode ? 'ga-btn-chip-active' : ''}`}
+              onClick={() => setShowOnboarding(true)}
+              className="ga-btn-chip"
+              aria-label={lang === 'ja' ? 'はじめてのガイドを開く' : 'Open introductory guide'}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              {advancedMode
-                ? lang === 'ja'
-                  ? 'Advanced モード'
-                  : 'Advanced Mode'
-                : lang === 'ja'
-                  ? 'Simple モード'
-                  : 'Simple Mode'}
+              <BookOpen className="h-3.5 w-3.5" />
+              {lang === 'ja' ? 'ガイド' : 'Guide'}
             </button>
 
             <button
               type="button"
               onClick={() => setLowPowerMode((p) => !p)}
               className={`ga-btn-chip ${lowPowerMode ? 'ga-btn-chip-active' : ''}`}
-              title="Low-power / Lite rendering mode"
+              title={lang === 'ja' ? '省電力モード' : 'Low-Power Mode'}
             >
               <Zap className="h-3.5 w-3.5" />
               {lowPowerMode ? 'Lite ON' : 'Lite'}
@@ -320,213 +511,78 @@ export default function App() {
           </div>
         </header>
 
-        {/* Principle Guarantee Strip */}
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-medium ga-text-muted">
-          <span>No Blockchain</span>
-          <span>•</span>
-          <span>No NFT / No Crypto</span>
-          <span>•</span>
-          <span>No Central Authority</span>
-          <span>•</span>
-          <span>No Upload Required (100% Local)</span>
-          <span>•</span>
-          <span>MIT Open Source</span>
-        </div>
-
-        {/* File Dropzone */}
-        <section
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            if (e.dataTransfer.files.length > 0) {
-              void ingestFiles(e.dataTransfer.files);
-            }
-          }}
-          className={`flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed p-6 text-center transition ${
-            isDragging ? 'border-[var(--ga-accent)] bg-[var(--ga-accent-soft)]' : 'ga-surface'
-          }`}
-          style={{ borderColor: isDragging ? 'var(--ga-accent)' : 'var(--ga-border-strong)' }}
-        >
-          <UploadCloud className="h-8 w-8 text-[var(--ga-accent)]" />
-          <div>
-            <p className="text-sm font-semibold">
-              {lang === 'ja'
-                ? '写真・GIF/APNG/WebP・動画 (MP4/WebM)・3D (GLB/glTF)・制作ソース (.blend/.psd/.dng) をドロップ'
-                : 'Drop Photo, Animated Image, Video (MP4/WebM), 3D (GLB/glTF), or Source Files (.blend/.psd/.dng)'}
-            </p>
-            <p className="mt-0.5 text-xs ga-text-muted">
-              {lang === 'ja'
-                ? 'ファイルは一切サーバーへ送信されません。ブラウザ内で安全にプレビュー＆ストリーミング SHA-256 計算を行います。'
-                : 'Files never leave your device. Local preview & streaming SHA-256 hashing run entirely in your browser.'}
-            </p>
-          </div>
-          <label className="ga-btn-primary cursor-pointer">
-            <FolderOpen className="h-4 w-4" />
-            {lang === 'ja' ? 'ローカルファイルを選択（複数可）' : 'Select Local File(s)'}
-            <input
-              type="file"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) void ingestFiles(e.target.files);
-                e.currentTarget.value = '';
-              }}
-            />
-          </label>
-        </section>
-
-        {/* Loaded File Switcher Strip */}
-        {loadedAssets.length > 1 && (
-          <div className="flex flex-wrap items-center gap-2">
-            {loadedAssets.map((item) => (
-              <button
-                key={item.assetId}
-                type="button"
-                onClick={() => setSelectedAssetId(item.assetId)}
-                className={`ga-btn-chip ${
-                  activeAsset?.assetId === item.assetId ? 'ga-btn-chip-active' : ''
-                }`}
-              >
-                {item.sniffed.sanitizedFilename}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* Active Viewer + Unified UCAP Asset Inspector */}
-        {activeAsset && (
-          <main className="flex flex-col gap-3">
-            {qrHashData && (
-              <section
-                aria-label="QR Local Verification"
-                className="rounded-2xl border border-sky-400/40 bg-sky-500/10 px-4 py-3 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-semibold text-sky-300">
-                    <ShieldCheck className="h-4 w-4" />
-                    <span>
-                      {lang === 'ja'
-                        ? 'QRコード証明データを受信しました（100% ローカル処理・サーバー未送信）'
-                        : 'QR Proof Fragment Loaded (100% Local — Never Sent to Server)'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setQrHashData(null)}
-                    className="rounded-md border border-sky-400/30 px-2 py-0.5 text-[11px] hover:bg-sky-400/10"
-                  >
-                    {lang === 'ja' ? '閉じる' : 'Dismiss'}
-                  </button>
-                </div>
-                <div className="mt-2 grid grid-cols-1 gap-1 font-mono text-[11px] opacity-90 sm:grid-cols-2">
-                  <div>Project: {qrHashData.projectId}</div>
-                  <div>Asset: {qrHashData.assetId}</div>
-                  <div>SHA-256 Prefix: {qrHashData.sha256Prefix}…</div>
-                  <div>Bytes: {qrHashData.byteLength.toLocaleString()}</div>
-                  {qrHashData.publicKeyFingerprint && (
-                    <div className="sm:col-span-2">Key Fingerprint: {qrHashData.publicKeyFingerprint}</div>
-                  )}
-                </div>
-                <p className="mt-2 text-[11px] opacity-80">
-                  {lang === 'ja'
-                    ? '原本ファイルを下のエリアにドロップすると、SHA-256 ダイジェストをローカルで即時照合できます（AI判定ではなく暗号学的来歴・改ざん検知です）。'
-                    : 'Drop the original unmodified file below to compare its SHA-256 digest locally (cryptographic provenance & tamper detection, not an AI detector).'}
-                </p>
-              </section>
-            )}
-            <IntegrityBadgeBar
-              sniffed={activeAsset.sniffed}
-              integrity={activeAsset.integrity}
-              chmHashCovered={isCoveredByChm}
-              lang={lang}
-            />
-
-            <UnifiedAssetInspector
-              assetId={activeAsset.assetId}
-              sniffed={activeAsset.sniffed}
-              integrity={activeAsset.integrity}
-              manifest={manifest}
-              manifestVerify={manifestVerify}
-              chmResult={chmResult}
-              gltfReport={gltfReports[activeAsset.assetId] ?? null}
-              modelStats={modelStatsMap[activeAsset.assetId] ?? null}
-              previewDataUrl={previewMap[activeAsset.assetId] ?? null}
-              onChangeManifest={setManifest}
-              onSelectAsset={(id) => setSelectedAssetId(id)}
-              lang={lang}
-              previewSlot={
-                <Suspense
-                  fallback={
-                    <div className="flex h-[320px] items-center justify-center rounded-2xl border text-xs ga-surface ga-text-muted">
-                      <Sparkles className="mr-2 h-4 w-4 animate-pulse" />
-                      {lang === 'ja'
-                        ? 'ビューアーモジュールを遅延読み込み中…'
-                        : 'Lazy-loading viewer subsystem…'}
-                    </div>
+        {/* QR Verification Banner — ALWAYS visible when QR hash is present, even before any file is loaded */}
+        {qrHashData && (
+          <QrVerificationBanner
+            qrData={qrHashData}
+            localFile={
+              activeAsset
+                ? {
+                    filename: activeAsset.sniffed.sanitizedFilename,
+                    sha256Hex: activeAsset.integrity.sha256Hex,
+                    byteLength: activeAsset.file.size,
                   }
-                >
-                  {activeAsset.sniffed.viewerKind === 'photo' && (
-                    <PhotoViewer file={activeAsset.file} sniffed={activeAsset.sniffed} />
-                  )}
-                  {activeAsset.sniffed.viewerKind === 'animation' && (
-                    <AnimationViewer
-                      file={activeAsset.file}
-                      sniffed={activeAsset.sniffed}
-                      reducedMotion={reducedMotion || lowPowerMode}
-                    />
-                  )}
-                  {activeAsset.sniffed.viewerKind === 'video' && (
-                    <VideoViewer file={activeAsset.file} sniffed={activeAsset.sniffed} />
-                  )}
-                  {activeAsset.sniffed.viewerKind === '3d' && (
-                    <Model3DViewer
-                      file={activeAsset.file}
-                      sniffed={activeAsset.sniffed}
-                      lowPowerMode={lowPowerMode}
-                      onInspected={(report, runtimeStats) => {
-                        setGltfReports((prev) => ({ ...prev, [activeAsset.assetId]: report }));
-                        if (runtimeStats) {
-                          setModelStatsMap((prev) => ({
-                            ...prev,
-                            [activeAsset.assetId]: runtimeStats,
-                          }));
-                        }
-                      }}
-                      onCapturePreview={(pngDataUrl) => {
-                        setPreviewMap((prev) => ({ ...prev, [activeAsset.assetId]: pngDataUrl }));
-                      }}
-                    />
-                  )}
-                  {activeAsset.sniffed.viewerKind === 'source-only' && (
-                    <SourceOnlyCard sniffed={activeAsset.sniffed} />
-                  )}
-                </Suspense>
-              }
-            />
-          </main>
+                : null
+            }
+            lang={lang}
+            onDismiss={() => setQrHashData(null)}
+          />
         )}
 
-        {/* Advanced Creative Asset Workspace (Opt-In) */}
-        {advancedMode && (
-          <RelationshipWorkspacePanel
+        {/* Distinct Mode Environments */}
+        {mode === 'beginner' ? (
+          <BeginnerWorkspace
+            task={beginnerTask}
+            onSelectTask={setBeginnerTask}
+            loadedAssets={loadedAssets}
+            activeAsset={activeAsset}
+            onSelectAsset={setSelectedAssetId}
+            onRemoveAsset={handleRemoveAsset}
+            onCancelHash={handleCancelHash}
+            onIngestFiles={(files) => void ingestFiles(files)}
             manifest={manifest}
-            onChangeManifest={setManifest}
-            selectedAssetId={activeAsset?.assetId ?? null}
-            onSelectAsset={(id) => setSelectedAssetId(id)}
+            manifestVerify={manifestVerify}
+            onChangeManifest={handleManifestEdit}
+            onImportManifestResult={handleImportManifestResult}
+            onSwitchToDetailed={() => setMode('detailed')}
+            onResetSession={handleClearSession}
+            lang={lang}
+            renderViewer={renderViewer}
+          />
+        ) : (
+          <DetailedWorkspace
+            loadedAssets={loadedAssets}
+            activeAsset={activeAsset}
+            onSelectAsset={setSelectedAssetId}
+            onRemoveAsset={handleRemoveAsset}
+            onCancelHash={handleCancelHash}
+            onIngestFiles={(files) => void ingestFiles(files)}
+            manifest={manifest}
+            manifestVerify={manifestVerify}
+            onChangeManifest={handleManifestEdit}
+            onManifestVerified={setManifestVerify}
             chmResult={chmResult}
             onChmResult={setChmResult}
-            onManifestVerified={setManifestVerify}
+            gltfReports={gltfReports}
+            modelStatsMap={modelStatsMap}
+            previewMap={previewMap}
+            hashQueueStatus={hashQueueStatus}
+            lowPowerMode={lowPowerMode}
+            onToggleLowPower={() => setLowPowerMode((p) => !p)}
+            theme={theme}
+            onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             lang={lang}
+            onToggleLang={() => setLang((l) => (l === 'ja' ? 'en' : 'ja'))}
+            onClearSessionOnly={handleClearSession}
+            renderViewer={renderViewer}
           />
         )}
 
         {/* Footer */}
-        <footer className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs ga-text-muted" style={{ borderColor: 'var(--ga-border)' }}>
+        <footer
+          className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs ga-text-muted"
+          style={{ borderColor: 'var(--ga-border)' }}
+        >
           <span>
             CHM Multiple Purpose Module (MIT) —{' '}
             {lang === 'ja'
@@ -543,6 +599,20 @@ export default function App() {
           </a>
         </footer>
       </div>
+
+      {/* Optional First-Time Onboarding */}
+      <OnboardingModal
+        open={showOnboarding}
+        lang={lang}
+        onClose={() => {
+          setShowOnboarding(false);
+          setMpmPreference('onboarding_seen', 'yes');
+        }}
+        onSelectGoal={(goal) => {
+          setMode('beginner');
+          setBeginnerTask(goal);
+        }}
+      />
     </div>
   );
 }

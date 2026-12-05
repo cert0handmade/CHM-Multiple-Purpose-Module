@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { standaloneChmReadOnlyAdapter } from '../modules/chm-adapter/adapter';
 import type { ChmVerificationResult } from '../modules/chm-adapter/adapter';
+import { MPM_RESOURCE_BUDGET } from '../modules/core/resourceBudget';
 import { clearWorkspaceStorage, saveWorkspaceDraft } from '../modules/core/workspaceStorage';
 import { canAddRelationshipEdge, RELATIONSHIP_TYPES } from '../modules/graph/dag';
 import type { AssetNode, AssetRelationshipEdge, RelationshipType } from '../modules/graph/dag';
@@ -95,6 +96,20 @@ export function RelationshipWorkspacePanel({
   };
 
   const handleImportManifestFile = async (file: File) => {
+    if (file.size > MPM_RESOURCE_BUDGET.manifestMaxFileBytes) {
+      const failed: ManifestVerificationResult = {
+        status: 'invalid-schema',
+        errors: [
+          lang === 'ja'
+            ? `マニフェストサイズが上限（${Math.round(MPM_RESOURCE_BUDGET.manifestMaxFileBytes / (1024 * 1024))} MiB）を超えています。`
+            : `Manifest exceeds maximum safe size (${Math.round(MPM_RESOURCE_BUDGET.manifestMaxFileBytes / (1024 * 1024))} MiB).`,
+        ],
+        warnings: [],
+      };
+      setManifestVerify(failed);
+      onManifestVerified?.(failed);
+      return;
+    }
     const text = await file.text();
     const result = await parseAndVerifyManifest(text);
     setManifestVerify(result);

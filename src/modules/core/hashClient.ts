@@ -7,12 +7,129 @@ export interface StreamHashOptions {
   maxBytes?: number;
   signal?: AbortSignal;
   onProgress?: (processedBytes: number, totalBytes: number) => void;
+  /** Optional concurrency override; defaults to the global bounded hash queue. */
+  bypassQueue?: boolean;
 }
 
 export interface StreamHashResult {
   sha256Hex: string;
   byteLength: number;
 }
+
+export interface HashQueueStatus {
+  active: number;
+  queued: number;
+  concurrency: number;
+}
+
+interface QueuedTask<T> {
+  run: () => Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+
+/**
+ * Bounded concurrency queue for SHA-256 hashing so selecting many files never
+ * spawns uncontrolled Web Workers or saturates memory/CPU.
+ */
+export class BoundedHashQueue {
+  private concurrency: number;
+  private active = 0;
+  private queue: Array<QueuedTask<unknown>> = [];
+  private listeners = new Set<(status: HashQueueStatus) => void>();
+
+  constructor(concurrency = 2) {
+    this.concurrency = Math.max(1, Math.min(4, Math.floor(concurrency)));
+  }
+
+  setConcurrency(next: number): void {
+    this.concurrency = Math.max(1, Math.min(4, Math.floor(next)));
+    this.drain();
+    this.emit();
+  }
+
+  getStatus(): HashQueueStatus {
+    return {
+      active: this.active,
+      queued: this.queue.length,
+      concurrency: this.concurrency,
+    };
+  }
+
+  subscribe(listener: (status: HashQueueStatus) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.getStatus());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  enqueue<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) {
+      return Promise.reject(new DOMException('Hashing aborted', 'AbortError'));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const task: QueuedTask<unknown> = {
+        run,
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        signal,
+      };
+
+      if (signal) {
+        const onAbort = () => {
+          const idx = this.queue.indexOf(task);
+          if (idx !== -1) {
+            this.queue.splice(idx, 1);
+            this.emit();
+            reject(new DOMException('Hashing aborted', 'AbortError'));
+          }
+        };
+        task.onAbort = onAbort;
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.queue.push(task);
+      this.emit();
+      this.drain();
+    });
+  }
+
+  private drain(): void {
+    while (this.active < this.concurrency && this.queue.length > 0) {
+      const task = this.queue.shift()!;
+      if (task.signal && task.onAbort) {
+        task.signal.removeEventListener('abort', task.onAbort);
+      }
+      if (task.signal?.aborted) {
+        task.reject(new DOMException('Hashing aborted', 'AbortError'));
+        continue;
+      }
+      this.active++;
+      this.emit();
+      task
+        .run()
+        .then(task.resolve, task.reject)
+        .finally(() => {
+          this.active = Math.max(0, this.active - 1);
+          this.emit();
+          this.drain();
+        });
+    }
+  }
+
+  private emit(): void {
+    const snapshot = this.getStatus();
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+  }
+}
+
+export const globalHashQueue = new BoundedHashQueue(2);
 
 export function bytesToHex(bytes: Uint8Array): string {
   let out = '';
@@ -43,7 +160,7 @@ export function sha256HexSync(data: Uint8Array): string {
 }
 
 /**
- * Computes incremental streaming SHA-256 in 2 MiB chunks.
+ * Computes incremental streaming SHA-256 in 2 MiB chunks through a bounded concurrency queue.
  * Uses a dedicated Web Worker in browsers; falls back to chunked async hashing in jsdom/Node tests.
  */
 export async function computeStreamingSha256(
@@ -55,16 +172,22 @@ export async function computeStreamingSha256(
     throw new Error(`File size (${file.size} B) exceeds maximum hash budget (${maxBytes} B).`);
   }
 
-  if (typeof Worker !== 'undefined') {
-    try {
-      return await computeInWorker(file, maxBytes, options.signal, options.onProgress);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      // Fallback gracefully if Worker cannot be constructed (e.g., jsdom or restricted test env)
+  const execute = async (): Promise<StreamHashResult> => {
+    if (typeof Worker !== 'undefined') {
+      try {
+        return await computeInWorker(file, maxBytes, options.signal, options.onProgress);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        // Fallback gracefully if Worker cannot be constructed (e.g., jsdom or restricted test env)
+      }
     }
-  }
+    return computeChunkedFallback(file, options.signal, options.onProgress);
+  };
 
-  return computeChunkedFallback(file, options.signal, options.onProgress);
+  if (options.bypassQueue) {
+    return execute();
+  }
+  return globalHashQueue.enqueue(execute, options.signal);
 }
 
 function computeInWorker(

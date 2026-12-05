@@ -38,6 +38,7 @@ interface Model3DViewerProps {
   file: Blob;
   sniffed: SniffedMediaInfo;
   lowPowerMode: boolean;
+  lang?: 'ja' | 'en';
   onInspected?: (report: GltfInspectionReport, runtimeStats?: ModelStats) => void;
   onCapturePreview?: (pngDataUrl: string) => void;
 }
@@ -62,6 +63,7 @@ export function Model3DViewer({
   file,
   sniffed,
   lowPowerMode,
+  lang = 'en',
   onInspected,
   onCapturePreview,
 }: Model3DViewerProps) {
@@ -122,6 +124,9 @@ export function Model3DViewer({
 
     let renderer: THREE.WebGLRenderer | null = null;
     let controls: OrbitControls | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+    let onResizeRef: (() => void) | null = null;
+    let onContextLostRef: ((e: Event) => void) | null = null;
     let rafId = 0;
 
     async function init() {
@@ -318,18 +323,19 @@ export function Model3DViewer({
       );
 
       const onResize = () => {
-        if (!mount || !renderer) return;
+        if (!mount || !renderer || cancelled) return;
         camera.aspect = Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight);
         camera.updateProjectionMatrix();
         renderer.setSize(mount.clientWidth, mount.clientHeight);
         renderOnce();
       };
+      onResizeRef = onResize;
+      onContextLostRef = onContextLost;
       window.addEventListener('resize', onResize);
-
-      return () => {
-        window.removeEventListener('resize', onResize);
-        renderer?.domElement.removeEventListener('webglcontextlost', onContextLost);
-      };
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => onResize());
+        resizeObserver.observe(mount);
+      }
     }
 
     void init();
@@ -337,19 +343,48 @@ export function Model3DViewer({
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
+      if (onResizeRef) {
+        window.removeEventListener('resize', onResizeRef);
+      }
+      if (onContextLostRef && renderer) {
+        renderer.domElement.removeEventListener('webglcontextlost', onContextLostRef);
+      }
+      resizeObserver?.disconnect();
       controls?.dispose();
       if (sceneRef.current) {
         sceneRef.current.traverse((obj) => {
           if ((obj as THREE.Mesh).isMesh) {
             const mesh = obj as THREE.Mesh;
-            mesh.geometry.dispose();
+            mesh.geometry?.dispose();
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-            for (const m of mats) m.dispose();
+            for (const m of mats) {
+              if (!m) continue;
+              const std = m as unknown as Record<string, unknown>;
+              for (const texKey of [
+                'map',
+                'normalMap',
+                'roughnessMap',
+                'metalnessMap',
+                'emissiveMap',
+                'aoMap',
+                'alphaMap',
+                'bumpMap',
+              ]) {
+                const tex = std[texKey];
+                if (tex && typeof (tex as THREE.Texture).dispose === 'function') {
+                  (tex as THREE.Texture).dispose();
+                }
+              }
+              m.dispose();
+            }
           }
         });
       }
       renderer?.dispose();
       renderer?.forceContextLoss();
+      if (renderer && renderer.domElement.parentNode === mount) {
+        mount.removeChild(renderer.domElement);
+      }
       sceneRef.current = null;
       mixerRef.current = null;
     };
@@ -381,7 +416,11 @@ export function Model3DViewer({
         }}
       >
         <ShieldAlert className="h-8 w-8" />
-        <p className="text-sm font-semibold">3D Model Viewer Security / Resource Guard</p>
+        <p className="text-sm font-semibold">
+          {lang === 'ja'
+            ? '3Dモデルビューアー セキュリティ / リソースガード'
+            : '3D Model Viewer Security / Resource Guard'}
+        </p>
         <p className="max-w-md text-xs opacity-90">{error}</p>
       </div>
     );
@@ -396,14 +435,14 @@ export function Model3DViewer({
             onClick={() => setWireframe((w) => !w)}
             className={`ga-btn-chip ${wireframe ? 'ga-btn-chip-active' : ''}`}
           >
-            <Layers className="h-3.5 w-3.5" /> Wireframe
+            <Layers className="h-3.5 w-3.5" /> {lang === 'ja' ? 'ワイヤーフレーム' : 'Wireframe'}
           </button>
           <button
             type="button"
             onClick={() => resetCamRef.current?.()}
             className="ga-btn-chip"
           >
-            <RotateCcw className="h-3.5 w-3.5" /> Reset Camera
+            <RotateCcw className="h-3.5 w-3.5" /> {lang === 'ja' ? '視点リセット' : 'Reset Camera'}
           </button>
           <label className="inline-flex items-center gap-1 text-xs ga-text-muted">
             <Sun className="h-3.5 w-3.5" />
@@ -411,22 +450,22 @@ export function Model3DViewer({
               value={lightPreset}
               onChange={(e) => setLightPreset(e.target.value as 'studio' | 'daylight' | 'flat')}
               className="rounded-lg border px-1.5 py-1 text-xs ga-input"
-              aria-label="Lighting preset"
+              aria-label={lang === 'ja' ? '照明プリセット' : 'Lighting preset'}
             >
-              <option value="studio">Studio</option>
-              <option value="daylight">Daylight</option>
-              <option value="flat">Flat</option>
+              <option value="studio">{lang === 'ja' ? 'スタジオ' : 'Studio'}</option>
+              <option value="daylight">{lang === 'ja' ? '昼光' : 'Daylight'}</option>
+              <option value="flat">{lang === 'ja' ? 'フラット' : 'Flat'}</option>
             </select>
           </label>
           <select
             value={bgPreset}
             onChange={(e) => setBgPreset(e.target.value as 'dark' | 'light' | 'slate')}
             className="rounded-lg border px-1.5 py-1 text-xs ga-input"
-            aria-label="Background preset"
+            aria-label={lang === 'ja' ? '背景プリセット' : 'Background preset'}
           >
-            <option value="slate">Slate BG</option>
-            <option value="dark">Dark BG</option>
-            <option value="light">Light BG</option>
+            <option value="slate">{lang === 'ja' ? 'スレート背景' : 'Slate BG'}</option>
+            <option value="dark">{lang === 'ja' ? 'ダーク背景' : 'Dark BG'}</option>
+            <option value="light">{lang === 'ja' ? 'ライト背景' : 'Light BG'}</option>
           </select>
           {stats && stats.animations.length > 0 && (
             <button
