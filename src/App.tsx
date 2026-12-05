@@ -27,6 +27,10 @@ import {
 import type { AssetNode } from './modules/graph/dag';
 import { createEmptyManifest } from './modules/manifest/manifest';
 import type { ChmMpmManifestV1, ManifestVerificationResult } from './modules/manifest/manifest';
+import {
+  parseLocalVerificationUrlHash,
+  type ParsedQrVerificationHash,
+} from './modules/qr/authCard';
 import type { ModelStats } from './modules/viewers/Model3DViewer';
 import { SourceOnlyCard } from './modules/viewers/SourceOnlyCard';
 
@@ -58,6 +62,17 @@ export default function App() {
   const [lang, setLang] = useState<'ja' | 'en'>(() =>
     getMpmPreference('lang', 'ja') === 'en' ? 'en' : 'ja',
   );
+  const [qrHashData, setQrHashData] = useState<ParsedQrVerificationHash | null>(() =>
+    typeof window !== 'undefined' ? parseLocalVerificationUrlHash(window.location.hash) : null,
+  );
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setQrHashData(parseLocalVerificationUrlHash(window.location.hash));
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
   const [advancedMode, setAdvancedMode] = useState<boolean>(
     () => getMpmPreference('mode', 'simple') === 'advanced',
   );
@@ -386,6 +401,44 @@ export default function App() {
         {/* Active Viewer + Unified UCAP Asset Inspector */}
         {activeAsset && (
           <main className="flex flex-col gap-3">
+            {qrHashData && (
+              <section
+                aria-label="QR Local Verification"
+                className="rounded-2xl border border-sky-400/40 bg-sky-500/10 px-4 py-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-sky-300">
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>
+                      {lang === 'ja'
+                        ? 'QRコード証明データを受信しました（100% ローカル処理・サーバー未送信）'
+                        : 'QR Proof Fragment Loaded (100% Local — Never Sent to Server)'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setQrHashData(null)}
+                    className="rounded-md border border-sky-400/30 px-2 py-0.5 text-[11px] hover:bg-sky-400/10"
+                  >
+                    {lang === 'ja' ? '閉じる' : 'Dismiss'}
+                  </button>
+                </div>
+                <div className="mt-2 grid grid-cols-1 gap-1 font-mono text-[11px] opacity-90 sm:grid-cols-2">
+                  <div>Project: {qrHashData.projectId}</div>
+                  <div>Asset: {qrHashData.assetId}</div>
+                  <div>SHA-256 Prefix: {qrHashData.sha256Prefix}…</div>
+                  <div>Bytes: {qrHashData.byteLength.toLocaleString()}</div>
+                  {qrHashData.publicKeyFingerprint && (
+                    <div className="sm:col-span-2">Key Fingerprint: {qrHashData.publicKeyFingerprint}</div>
+                  )}
+                </div>
+                <p className="mt-2 text-[11px] opacity-80">
+                  {lang === 'ja'
+                    ? '原本ファイルを下のエリアにドロップすると、SHA-256 ダイジェストをローカルで即時照合できます（AI判定ではなく暗号学的来歴・改ざん検知です）。'
+                    : 'Drop the original unmodified file below to compare its SHA-256 digest locally (cryptographic provenance & tamper detection, not an AI detector).'}
+                </p>
+              </section>
+            )}
             <IntegrityBadgeBar
               sniffed={activeAsset.sniffed}
               integrity={activeAsset.integrity}

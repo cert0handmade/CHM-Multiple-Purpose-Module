@@ -231,11 +231,15 @@ function placeFunctionPatterns(version: number, size: number): {
     setFn(6, i, i % 2 === 0);
   }
 
-  // Alignment patterns
+  // Alignment patterns (skip only the 3 corners overlapping finder patterns, NOT timing patterns!)
   const pos = ALIGNMENT_POSITIONS[version];
   for (const cy of pos) {
     for (const cx of pos) {
-      if (isFunction[cy * size + cx]) continue;
+      const overlapsFinder =
+        (cx === 6 && cy === 6) ||
+        (cx === 6 && cy === size - 7) ||
+        (cx === size - 7 && cy === 6);
+      if (overlapsFinder) continue;
       for (let dy = -2; dy <= 2; dy++) {
         for (let dx = -2; dx <= 2; dx++) {
           const dist = Math.max(Math.abs(dx), Math.abs(dy));

@@ -23,22 +23,55 @@ export interface GeneratedAuthCard {
   verificationInstructions: string;
 }
 
+export const CHM_MPM_VERIFIER_BASE_URL = 'https://chm-multiple-purpose-module.pages.dev/';
+
+export interface ParsedQrVerificationHash {
+  version: string;
+  projectId: string;
+  assetId: string;
+  sha256Prefix: string;
+  byteLength: number;
+  publicKeyFingerprint?: string;
+}
+
 /**
- * Builds a compact, self-contained, local-first verification payload for the QR code.
- * Does NOT require a central online server.
+ * Builds a compact, self-contained, 100% local-first URL-fragment payload for the QR code.
+ * Smartphones open the verifier directly, while the `#ucap=...` fragment is NEVER sent to any server.
  */
 export function buildLocalVerificationQrPayload(data: AuthCardData): string {
-  const parts = [
-    'CHM-UCAP:1',
-    `p=${data.projectId.slice(0, 32)}`,
-    `a=${data.assetId.slice(0, 32)}`,
-    `h=${data.sha256Hex.slice(0, 32).toLowerCase()}`,
-    `b=${data.byteLength}`,
-  ];
+  const params = new URLSearchParams();
+  params.set('ucap', '1');
+  params.set('p', data.projectId.slice(0, 24));
+  params.set('a', data.assetId.slice(0, 24));
+  params.set('h', data.sha256Hex.slice(0, 32).toLowerCase());
+  params.set('b', String(data.byteLength));
   if (data.publicKeyFingerprint) {
-    parts.push(`k=${data.publicKeyFingerprint.slice(0, 28)}`);
+    params.set('k', data.publicKeyFingerprint.slice(0, 20));
   }
-  return parts.join('|');
+  return `${CHM_MPM_VERIFIER_BASE_URL}#${params.toString()}`;
+}
+
+/**
+ * Parses a `#ucap=1&p=...&a=...&h=...&b=...` URL fragment locally in the browser.
+ */
+export function parseLocalVerificationUrlHash(hash: string): ParsedQrVerificationHash | null {
+  const cleaned = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!cleaned || !cleaned.includes('ucap=')) return null;
+  const params = new URLSearchParams(cleaned);
+  const version = params.get('ucap');
+  const projectId = params.get('p');
+  const assetId = params.get('a');
+  const sha256Prefix = params.get('h');
+  const byteLength = Number(params.get('b') ?? '0');
+  if (!version || !projectId || !assetId || !sha256Prefix) return null;
+  return {
+    version,
+    projectId,
+    assetId,
+    sha256Prefix,
+    byteLength: Number.isFinite(byteLength) ? byteLength : 0,
+    publicKeyFingerprint: params.get('k') ?? undefined,
+  };
 }
 
 export function generateAuthCardArtifacts(data: AuthCardData): GeneratedAuthCard {
