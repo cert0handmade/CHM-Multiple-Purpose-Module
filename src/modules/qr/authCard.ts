@@ -23,7 +23,7 @@ export interface GeneratedAuthCard {
   verificationInstructions: string;
 }
 
-export const CHM_MPM_VERIFIER_BASE_URL = 'https://chm-multiple-purpose-module.pages.dev/';
+export const CHM_MPM_VERIFIER_BASE_URL = 'https://multiple-purpose-modules.certified-handmade.com/';
 
 export interface ParsedQrVerificationHash {
   version: string;

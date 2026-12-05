@@ -349,7 +349,7 @@ describe('UCAP Core, GLB/GLTF Defensive Inspection, DAG, QR & Formats', () => {
       publicKeyFingerprint: 'CHM-1234-5678-9ABC-DEF0',
       signatureState: 'signature-valid',
     });
-    expect(payload).toContain('https://chm-multiple-purpose-module.pages.dev/#ucap=1');
+    expect(payload).toContain('https://multiple-purpose-modules.certified-handmade.com/#ucap=1');
 
     const qr1 = encodeQrCode(payload);
     const qr2 = encodeQrCode(payload);

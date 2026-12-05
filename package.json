@@ -8,7 +8,7 @@
     "type": "git",
     "url": "git+https://github.com/cert0handmade/CHM-Multiple-Purpose-Module.git"
   },
-  "homepage": "https://github.com/cert0handmade/CHM-Multiple-Purpose-Module",
+  "homepage": "https://multiple-purpose-modules.certified-handmade.com/",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
